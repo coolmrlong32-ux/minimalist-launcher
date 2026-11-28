@@ -70,6 +70,7 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -145,6 +146,8 @@ public class MainActivity extends Activity {
         String idKey;
         String fullPy;
         String iniPy;
+        String altFullPy = "";
+        String altIniPy = "";
         String t9Digits;
         ComponentName component;
         UserHandle user;
@@ -305,11 +308,16 @@ public class MainActivity extends Activity {
     private final List<ShortcutSearchEntry> cachedShortcuts = new ArrayList<>();
     private final List<StreamRow> streamRows = new ArrayList<>();
     private final Map<Character, Integer> letterRowIndex = new HashMap<>();
+    private final Map<Character, Integer> letterGroupSize = new HashMap<>();
     private final Map<Character, String> letterTopPreview = new HashMap<>();
     private final Map<Character, AppEntry> letterTopApp = new HashMap<>();
+    private final Map<String, AppEntry> appByKeyMap = new HashMap<>();
     private final Set<Character> availableLetters = new HashSet<>();
     private final Map<UserHandle, Long> serialCache = new ConcurrentHashMap<>();
     private final Map<Long, UserHandle> userCache = new ConcurrentHashMap<>();
+    private final LruCache<String, Drawable> shapedIconCache = new LruCache<>(180);
+    private final Set<String> pendingIconJobs = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final Object launchStatsLock = new Object();
 
     private SharedPreferences prefs;
     private LauncherApps launcherApps;
@@ -320,6 +328,22 @@ public class MainActivity extends Activity {
     private float textScale = 1.0f;
     private AuroraTheme theme;
     private Typeface typeface;
+    private Typeface typefaceBold;
+
+    // 滚动热路径缓存状态（避免 getView() 内频繁读 SP / 反序列化 JSON / 创建 Typeface）
+    private boolean cachedShowIcons = true;
+    private boolean cachedFavCards = false;
+    private boolean cachedInlineNotif = true;
+    private int cachedIconShape = 0;
+    private String cachedIconPack = "";
+    private float cachedRowSpacingMul = 1.0f;
+    private JSONArray cachedFoldersArray = null;
+    private JSONObject cachedLaunchCountsJson = null;
+
+    private long mediaPausedSinceMs = 0L;
+    private String lastMediaTrackKey = "";
+    private boolean mediaUserDismissed = false;
+    private int lastWaveSubOffset = -1;
 
     // 视图组件
     private FrameLayout workspaceRoot;
@@ -397,6 +421,7 @@ public class MainActivity extends Activity {
         dpUnit = getResources().getDisplayMetrics().density;
 
         applyThemeAndWindowFlags();
+        syncCachedDisplayPrefs();
         virtualSettingsApp = createSettingsAppEntry();
         popupController = createPopupController();
         setContentView(buildNiagaraWorkspace());
@@ -605,6 +630,7 @@ public class MainActivity extends Activity {
 
         int fontIdx = Math.max(0, Math.min(FONT_FAMILIES.length - 1, prefs.getInt(K_FONT_IDX, 1)));
         typeface = Typeface.create(FONT_FAMILIES[fontIdx], Typeface.NORMAL);
+        typefaceBold = Typeface.create(typeface, Typeface.BOLD);
         textScale = prefs.getFloat(K_TEXT_SCALE, 1.0f);
 
         int sysFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -623,6 +649,16 @@ public class MainActivity extends Activity {
         }
         cachedFavCardNormal = theme.favRowSurface(dpUnit, false);
         cachedFavCardNotif = theme.favRowSurface(dpUnit, true);
+    }
+
+    private void syncCachedDisplayPrefs() {
+        cachedShowIcons = prefs.getBoolean(K_SHOW_ICONS, true);
+        cachedFavCards = prefs.getBoolean(K_FAV_CARDS, false);
+        cachedInlineNotif = prefs.getBoolean(K_INLINE_NOTIF, true);
+        cachedIconShape = Math.max(0, Math.min(ICON_SHAPES.length - 1, prefs.getInt(K_ICON_SHAPE, 0)));
+        cachedIconPack = prefs.getString(K_ICON_PACK, "");
+        int d = prefs.getInt(K_ROW_DENSITY, 1);
+        cachedRowSpacingMul = d == 0 ? 0.72f : d == 2 ? 1.35f : 1.0f;
     }
 
     private int dp(float v) { return Math.round(v * dpUnit); }
@@ -679,6 +715,13 @@ public class MainActivity extends Activity {
                     @Override public void onNoteClick() { promptEditStickyNote(); }
                     @Override public void onMediaClick() { launchMediaPlayerApp(); }
                     @Override public void onMediaTransport(int which) { triggerMediaTransport(which); }
+                    @Override public void onMediaDismiss() {
+                        mediaUserDismissed = true;
+                        if (niagaraHeaderView != null) {
+                            niagaraHeaderView.updateMedia(null, null, null, false, 0L, 0L);
+                            applyOneHandedListPadding();
+                        }
+                    }
                     @Override public void onLongPress() { openControlCenterSheet(); }
                 });
         refreshStickyNotePill();
@@ -698,7 +741,8 @@ public class MainActivity extends Activity {
         streamListView.setVerticalScrollBarEnabled(false);
         streamListView.setVerticalFadingEdgeEnabled(true);
         streamListView.setFadingEdgeLength(dp(28));
-        streamListView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        streamListView.setOverScrollMode(Build.VERSION.SDK_INT >= 31
+                ? View.OVER_SCROLL_IF_CONTENT_SCROLLS : View.OVER_SCROLL_NEVER);
         streamListView.setSelector(android.R.color.transparent);
         streamListView.setClipToPadding(false);
         streamListView.setClipChildren(false);
@@ -767,13 +811,13 @@ public class MainActivity extends Activity {
 
         NiagaraWaveView.Listener waveListener = new NiagaraWaveView.Listener() {
             @Override
-            public void onWaveScrub(int index, char letter, float normX, float normY, float strength, boolean pullArmed) {
+            public void onWaveScrub(int index, char letter, float subFrac, float normX, float normY, float strength, boolean pullArmed) {
                 isWaveScrubbing = true;
                 uiHandler.removeCallbacks(clearHighlightTask);
                 if (backdropView != null) {
                     backdropView.onWaveInteract(normX, normY, strength);
                 }
-                jumpToLetterApplications(index, letter, normY);
+                jumpToLetterApplications(index, letter, subFrac, normY);
             }
 
             @Override
@@ -935,7 +979,7 @@ public class MainActivity extends Activity {
 
             for (NiagaraWaveView wb : new NiagaraWaveView[]{leftGhostWaveBar, rightWaveBar}) {
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wb.getLayoutParams();
-                lp.topMargin = topInset + dp(164);
+                lp.topMargin = topInset + dp(inAllAppsMode ? 36 : 164);
                 lp.bottomMargin = navBottom + dp(88);
                 wb.setLayoutParams(lp);
             }
@@ -977,11 +1021,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void updateWaveBarVerticalMargins(boolean allApps) {
+        int targetTop = currentTopInsetPx + dp(allApps ? 36 : 164);
+        for (NiagaraWaveView wb : new NiagaraWaveView[]{leftGhostWaveBar, rightWaveBar}) {
+            if (wb == null || !(wb.getLayoutParams() instanceof FrameLayout.LayoutParams)) continue;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wb.getLayoutParams();
+            if (lp.topMargin != targetTop) {
+                lp.topMargin = targetTop;
+                wb.setLayoutParams(lp);
+            }
+        }
+    }
+
     /**
-     * 点到或滑到某个字母时，仅在命中字母变化时刷新高亮与指尖垂直对齐定位，杜绝每像素全量 notifyDataSetChanged。
+     * 点到或滑到某个字母时，支持大字母组内亚像素连续微调，仅在命中字母或组内行偏移变化时更新定位。
      */
-    private void jumpToLetterApplications(int idx, char ch, float normY) {
+    private void jumpToLetterApplications(int idx, char ch, float subFrac, float normY) {
         if (ch == '★') {
+            lastWaveSubOffset = -1;
             if (inAllAppsMode || searchActive) {
                 returnToHomeFavorites();
             }
@@ -999,55 +1056,64 @@ public class MainActivity extends Activity {
         boolean wasInAllApps = inAllAppsMode;
         if (!inAllAppsMode) {
             inAllAppsMode = true;
+            lastWaveSubOffset = -1;
+            updateWaveBarVerticalMargins(true);
             updateFirstPageExtrasVisibility();
             rebuildStreamRows();
         }
-        if (ch != highlightedGroup || !wasInAllApps) {
+        Integer basePos = letterRowIndex.get(ch);
+        if (basePos == null) basePos = findNearestLetterPosition(idx);
+        Integer grpSizeObj = letterGroupSize.get(ch);
+        int grpSize = grpSizeObj != null ? grpSizeObj : 1;
+        int subOffset = grpSize >= 4
+                ? Math.max(0, Math.min(grpSize - 1, Math.round(subFrac * (grpSize - 1))))
+                : 0;
+
+        boolean letterChanged = (ch != highlightedGroup) || !wasInAllApps;
+        if (letterChanged) {
             highlightedGroup = ch;
             streamAdapter.notifyDataSetChanged();
-            Integer pos = letterRowIndex.get(ch);
-            if (pos == null) pos = findNearestLetterPosition(idx);
-            if (pos != null) {
-                int listH = streamListView.getHeight();
-                int anchorOffset = Math.max(0, Math.min(Math.round(listH * 0.55f), Math.round(normY * listH) - dp(44)));
-                final int targetAdapterPos = pos + streamListView.getHeaderViewsCount();
-                final int targetOffset = anchorOffset;
-                streamListView.smoothScrollBy(0, 0);
-                streamListView.setSelectionFromTop(targetAdapterPos, targetOffset);
-                if (!wasInAllApps) {
-                    streamListView.post(() -> streamListView.setSelectionFromTop(targetAdapterPos, targetOffset));
-                }
-            }
+        }
+        if ((letterChanged || subOffset != lastWaveSubOffset) && basePos != null) {
+            lastWaveSubOffset = subOffset;
+            int targetPos = basePos + subOffset;
+            int listH = streamListView.getHeight();
+            int anchorOffset = Math.max(0, Math.min(Math.round(listH * 0.55f), Math.round(normY * listH) - dp(44)));
+            final int targetAdapterPos = targetPos + streamListView.getHeaderViewsCount();
+            streamListView.smoothScrollBy(0, 0);
+            streamListView.setSelectionFromTop(targetAdapterPos, anchorOffset);
         }
         hideSoftKeyboard();
     }
 
-    // ---------- 边缘波浪导轨 ↔ 主列表物理联动（左缘锚定 + 安全正向内敛微推，彻底杜绝左侧裁切） ----------
+    // ---------- 边缘波浪导轨 ↔ 主列表物理联动（左缘安全内推 + 右缘焦点缩放与图标微视差，绝不撞拇指） ----------
     private static final float WAVE_LIST_SIGMA_DP = 72f;
-    private static final float WAVE_LIST_PUSH_RIGHT_DP = 8f;
-    private static final float WAVE_LIST_PUSH_LEFT_DP = 10f;
-    private static final float WAVE_LIST_ICON_PARALLAX_DP = 2.5f;
-    private static final float WAVE_LIST_SCALE_GAIN = 0.025f;
+    private static final float WAVE_LIST_PUSH_RIGHT_DP = 0f;
+    private static final float WAVE_LIST_PUSH_LEFT_DP = 7f;
+    private static final float WAVE_LIST_ICON_PARALLAX_DP = 2.2f;
+    private static final float WAVE_LIST_SCALE_GAIN = 0.028f;
     private static final long WAVE_REBOUND_MS = 180L;
 
     private boolean waveCouplingActive = false;
+    private boolean waveCouplingFromLeft = false;
     private float waveCouplingTouchY = -1f;
     private float waveCouplingPushDp = WAVE_LIST_PUSH_RIGHT_DP;
     private ValueAnimator waveReboundAnim;
     private final int[] waveListLoc = new int[2];
 
     private void setupWaveListCoupling() {
-        bindWaveCoupling(rightWaveBar, WAVE_LIST_PUSH_RIGHT_DP);
-        bindWaveCoupling(leftGhostWaveBar, WAVE_LIST_PUSH_LEFT_DP);
+        bindWaveCoupling(rightWaveBar, WAVE_LIST_PUSH_RIGHT_DP, false);
+        bindWaveCoupling(leftGhostWaveBar, WAVE_LIST_PUSH_LEFT_DP, true);
     }
 
-    private void bindWaveCoupling(NiagaraWaveView bar, final float pushDp) {
+    private void bindWaveCoupling(NiagaraWaveView bar, final float pushDp, final boolean fromLeft) {
         if (bar == null) return;
         bar.setOnWaveScrubListener(new NiagaraWaveView.OnWaveScrubListener() {
             @Override
             public void onWaveScrubStart() {
                 cancelWaveRebound();
                 waveCouplingActive = true;
+                waveCouplingFromLeft = fromLeft;
                 waveCouplingPushDp = pushDp;
             }
 
@@ -1085,7 +1151,7 @@ public class MainActivity extends Activity {
 
     private void applyItemWaveDisplacement(View itemView, float factor) {
         float f = Math.max(0f, Math.min(1f, factor));
-        itemView.setPivotX(0f);
+        itemView.setPivotX(waveCouplingFromLeft ? 0f : itemView.getWidth() * 0.15f);
         itemView.setPivotY(itemView.getHeight() * 0.5f);
         itemView.setTranslationX(dpUnit * waveCouplingPushDp * f);
         float scale = 1.0f + WAVE_LIST_SCALE_GAIN * f;
@@ -1093,21 +1159,16 @@ public class MainActivity extends Activity {
         itemView.setScaleY(scale);
         View icon = findRowIconView(itemView);
         if (icon != null) {
-            icon.setTranslationX(dpUnit * WAVE_LIST_ICON_PARALLAX_DP * f);
+            float dir = waveCouplingFromLeft ? 1f : -0.9f;
+            icon.setTranslationX(dpUnit * WAVE_LIST_ICON_PARALLAX_DP * dir * f);
         }
     }
 
     private View findRowIconView(View itemView) {
-        if ("app_row_v2".equals(itemView.getTag()) && itemView instanceof ViewGroup) {
-            View card = ((ViewGroup) itemView).getChildAt(0);
-            if (card instanceof ViewGroup) {
-                ViewGroup cg = (ViewGroup) card;
-                for (int i = 0; i < cg.getChildCount(); i++) {
-                    View c = cg.getChildAt(i);
-                    if (c instanceof ImageView) return c;
-                }
-            }
-        }
+        if (itemView == null) return null;
+        Object h = itemView.getTag(R.id.tag_row_holder);
+        if (h instanceof AppRowHolder) return ((AppRowHolder) h).iconView;
+        if (h instanceof FolderRowHolder) return ((FolderRowHolder) h).iv;
         return null;
     }
 
@@ -1211,25 +1272,52 @@ public class MainActivity extends Activity {
             if (!allApps) cooldownWaveBars();
             stopListFlingAndResetTop();
             inAllAppsMode = allApps;
+            lastWaveSubOffset = -1;
             highlightedGroup = 0;
+            updateWaveBarVerticalMargins(allApps);
             updateFirstPageExtrasVisibility();
             rebuildStreamRows();
             stopListFlingAndResetTop();
-            animateStreamListTransition();
+            animateStreamListTransition(allApps);
         }
     }
 
     private void animateStreamListTransition() {
+        animateStreamListTransition(inAllAppsMode || searchActive);
+    }
+
+    private void animateStreamListTransition(boolean forward) {
         if (streamListView == null) return;
         streamListView.animate().cancel();
-        streamListView.setAlpha(0.60f);
-        streamListView.setTranslationY(dp(10));
+        streamListView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        streamListView.setAlpha(0.32f);
+        streamListView.setTranslationY(dp(forward ? 18 : -14));
         streamListView.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .setDuration(165L)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                .setDuration(210L)
+                .setInterpolator(new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f))
+                .withEndAction(() -> streamListView.setLayerType(View.LAYER_TYPE_NONE, null))
                 .start();
+
+        // 首屏可见应用行轻量错落滑入（至多前 7 项，仅使用 GPU 属性）
+        int childCount = Math.min(7, streamListView.getChildCount());
+        float rowShift = dp(forward ? 12 : -8);
+        PathInterpolator rowInterp = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
+        for (int i = 0; i < childCount; i++) {
+            final View child = streamListView.getChildAt(i);
+            if (child == null || child == headerHolder) continue;
+            child.animate().cancel();
+            child.setAlpha(0f);
+            child.setTranslationY(rowShift);
+            child.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setStartDelay(i * 11L)
+                    .setDuration(195L)
+                    .setInterpolator(rowInterp)
+                    .start();
+        }
     }
 
     private void applyOneHandedListPadding() {
@@ -1639,11 +1727,13 @@ public class MainActivity extends Activity {
         hideSoftKeyboard();
         uiHandler.removeCallbacks(clearHighlightTask);
         highlightedGroup = 0;
+        lastWaveSubOffset = -1;
         inAllAppsMode = false;
+        updateWaveBarVerticalMargins(false);
         updateFirstPageExtrasVisibility();
         if (needRebuild) {
             rebuildStreamRows();
-            animateStreamListTransition();
+            animateStreamListTransition(false);
         }
         stopListFlingAndResetTop();
     }
@@ -1990,10 +2080,11 @@ public class MainActivity extends Activity {
                 MainActivity.this.openAppOrNotificationTarget(app, sourceView, true);
             }
             @Override public void onPopupVisibilityChanged(boolean visible) {
-                if (rightWaveBar != null) {
-                    rightWaveBar.animate().cancel();
-                    rightWaveBar.animate().alpha(visible ? 0f : 1f).setDuration(140).start();
-                    rightWaveBar.setEnabled(!visible);
+                for (NiagaraWaveView wb : new NiagaraWaveView[]{rightWaveBar, leftGhostWaveBar}) {
+                    if (wb == null) continue;
+                    wb.animate().cancel();
+                    wb.animate().alpha(visible ? 0f : 1f).setDuration(140).start();
+                    wb.setEnabled(!visible);
                 }
             }
             @Override public void toggleFavorite(AppEntry app) { toggleFavoriteQuickly(app); }
@@ -2055,6 +2146,8 @@ public class MainActivity extends Activity {
     private int touchSlopPx = 0;
     private boolean touchDownOnAppRow = false;
     private boolean touchDownInHeader = false;
+    private boolean verticalPreludeDragging = false;
+    private boolean verticalPreludeDirUp = false;
 
     private boolean hasClearableNotification(AppEntry app) {
         if (app == null || app.component == null) return false;
@@ -2077,6 +2170,7 @@ public class MainActivity extends Activity {
             swipedRowView = null;
             touchDownOnAppRow = false;
             touchDownInHeader = false;
+            verticalPreludeDragging = false;
             touchStartX = ev.getRawX();
             touchStartY = ev.getRawY();
 
@@ -2186,7 +2280,52 @@ public class MainActivity extends Activity {
                 return true;
             }
         }
-        if (gestureDetector != null) gestureDetector.onTouchEvent(ev);
+        boolean flingHandled = (gestureDetector != null) && gestureDetector.onTouchEvent(ev);
+        if (!rowSwiping && !searchActive && !isWaveScrubbing && streamListView != null) {
+            float dx = ev.getRawX() - touchStartX;
+            float dy = ev.getRawY() - touchStartY;
+            if (touchSlopPx <= 0) touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
+            if (action == MotionEvent.ACTION_MOVE) {
+                if (!verticalPreludeDragging && Math.abs(dy) > touchSlopPx * 1.4f && Math.abs(dy) > Math.abs(dx) * 1.6f) {
+                    if (!inAllAppsMode && dy < 0 && isListAtBottom()) {
+                        verticalPreludeDragging = true;
+                        verticalPreludeDirUp = true;
+                    } else if (inAllAppsMode && dy > 0 && isListAtTop()) {
+                        verticalPreludeDragging = true;
+                        verticalPreludeDirUp = false;
+                    }
+                    if (verticalPreludeDragging) {
+                        MotionEvent cancel = MotionEvent.obtain(ev);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                    }
+                }
+                if (verticalPreludeDragging) {
+                    float signedDamped = verticalPreludeDirUp
+                            ? Math.max(-dp(44), Math.min(0f, dy * 0.18f))
+                            : Math.min(dp(44), Math.max(0f, dy * 0.18f));
+                    streamListView.setTranslationY(signedDamped);
+                    streamListView.setAlpha(1f - Math.min(0.28f, Math.abs(signedDamped) / dp(120)));
+                    return true;
+                }
+            } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && verticalPreludeDragging) {
+                verticalPreludeDragging = false;
+                if (flingHandled) {
+                    return true;
+                }
+                boolean crossed = action == MotionEvent.ACTION_UP && (verticalPreludeDirUp ? dy < -dp(68) : dy > dp(68));
+                if (crossed) {
+                    if (verticalPreludeDirUp && !inAllAppsMode) switchStreamMode(true);
+                    else if (!verticalPreludeDirUp && inAllAppsMode) returnToHomeFavorites();
+                } else {
+                    streamListView.animate().translationY(0f).alpha(1f).setDuration(180L)
+                            .setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                            .start();
+                }
+                return true;
+            }
+        }
         return super.dispatchTouchEvent(ev);
     }
 
@@ -2431,6 +2570,17 @@ public class MainActivity extends Activity {
         return u;
     }
 
+    private void assignAppSearchKeys(AppEntry a) {
+        if (a == null) return;
+        String[] keys = PinyinEngine.buildExpandedSearchKeys(a.label);
+        a.fullPy = keys[0];
+        a.iniPy = keys[1];
+        a.t9Digits = keys[2];
+        a.altFullPy = keys[3];
+        a.altIniPy = keys[4];
+        a.groupChar = PinyinEngine.groupLetter(a.label);
+    }
+
     private AppEntry buildAppEntry(ComponentName comp, UserHandle user, String rawLabel) {
         AppEntry a = new AppEntry();
         a.component = comp;
@@ -2446,11 +2596,7 @@ public class MainActivity extends Activity {
         } else {
             a.label = a.isClone ? (rawLabel + " ²") : rawLabel;
         }
-        String[] keys = PinyinEngine.buildSearchKeys(a.label);
-        a.fullPy = keys[0];
-        a.iniPy = keys[1];
-        a.t9Digits = keys[2];
-        a.groupChar = PinyinEngine.groupLetter(a.label);
+        assignAppSearchKeys(a);
         return a;
     }
 
@@ -2470,11 +2616,7 @@ public class MainActivity extends Activity {
         a.idKey = "shortcut:" + sc.getPackage() + ":" + sc.getId() + "@" + a.userSerial;
         a.rawLabel = name;
         a.label = name;
-        String[] keys = PinyinEngine.buildSearchKeys(a.label);
-        a.fullPy = keys[0];
-        a.iniPy = keys[1];
-        a.t9Digits = keys[2];
-        a.groupChar = PinyinEngine.groupLetter(a.label);
+        assignAppSearchKeys(a);
         try {
             int dpi = getResources().getDisplayMetrics().densityDpi;
             Drawable d = null;
@@ -2574,11 +2716,7 @@ public class MainActivity extends Activity {
         a.idKey = "webshortcut:" + name + "@" + a.userSerial;
         a.rawLabel = name;
         a.label = name;
-        String[] keys = PinyinEngine.buildSearchKeys(a.label);
-        a.fullPy = keys[0];
-        a.iniPy = keys[1];
-        a.t9Digits = keys[2];
-        a.groupChar = PinyinEngine.groupLetter(a.label);
+        assignAppSearchKeys(a);
         try {
             if (name.contains("反重力")) {
                 a.rawIcon = createAntiGravityDrawable();
@@ -2734,6 +2872,7 @@ public class MainActivity extends Activity {
                 isLoadingApps = false;
                 allApps.clear();
                 allApps.addAll(loaded);
+                rebuildAppKeyIndex();
                 cachedShortcuts.clear();
                 cachedShortcuts.addAll(shortcutEntries);
                 availableLetters.clear();
@@ -2825,25 +2964,33 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static boolean userMatchesApp(UserHandle u1, UserHandle u2) {
+        if (u1 == null || u2 == null) return true;
+        return u1.equals(u2);
+    }
+
     private List<AppEntry> computeSurfacedUnreadApps(Set<String> hiddenSet, Map<String, AppEntry> byKey,
-                                                     Set<String> homeKeys, Set<String> homePkgs) {
+                                                     Set<String> homeKeys, Set<String> homeScopes) {
         if (!prefs.getBoolean(K_SURFACE_UNREAD_HOME, true)) return Collections.emptyList();
-        List<String> notifPkgs = NotificationHubService.getNotifiedPackagesOrderedByTime();
-        if (notifPkgs.isEmpty()) return Collections.emptyList();
+        List<NotificationHubService.NotifScope> scopes = NotificationHubService.getNotifiedScopesOrderedByTime();
+        if (scopes.isEmpty()) return Collections.emptyList();
         List<AppEntry> out = new ArrayList<>();
-        Set<String> addedPkgs = new HashSet<>();
-        for (String pkg : notifPkgs) {
-            if (pkg == null || homePkgs.contains(pkg) || !addedPkgs.add(pkg)) continue;
+        Set<String> addedKeys = new HashSet<>();
+        for (NotificationHubService.NotifScope sc : scopes) {
+            if (sc.pkg == null) continue;
+            long us = sc.user != null ? getUserSerial(sc.user) : 0L;
+            String scopeId = sc.pkg + "#" + us;
+            if (homeScopes.contains(scopeId)) continue;
             AppEntry match = null;
             for (AppEntry a : allApps) {
                 if (a.isShortcut || a.component == null) continue;
                 if (hiddenSet.contains(a.idKey) || homeKeys.contains(a.idKey)) continue;
-                if (pkg.equals(a.component.getPackageName())) {
+                if (sc.pkg.equals(a.component.getPackageName()) && userMatchesApp(sc.user, a.user)) {
                     match = a;
                     break;
                 }
             }
-            if (match != null) {
+            if (match != null && addedKeys.add(match.idKey)) {
                 out.add(match);
                 if (out.size() >= 4) break;
             }
@@ -2853,16 +3000,15 @@ public class MainActivity extends Activity {
 
     private List<String> computeSurfacedUnreadKeys() {
         Set<String> hiddenSet = new HashSet<>(getStringList(K_HIDDEN));
-        Map<String, AppEntry> byKey = new HashMap<>();
-        for (AppEntry a : allApps) byKey.put(a.idKey, a);
+        Map<String, AppEntry> byKey = appByKeyMap;
         Set<String> homeKeys = new HashSet<>();
-        Set<String> homePkgs = new HashSet<>();
+        Set<String> homeScopes = new HashSet<>();
         for (String fk : getStringList(K_FAVS)) {
             if (hiddenSet.contains(fk)) continue;
             AppEntry a = byKey.get(fk);
             if (a != null) {
                 homeKeys.add(a.idKey);
-                if (a.component != null) homePkgs.add(a.component.getPackageName());
+                if (a.component != null) homeScopes.add(a.component.getPackageName() + "#" + a.userSerial);
             }
         }
         JSONArray folders = getFoldersArray();
@@ -2875,11 +3021,11 @@ public class MainActivity extends Activity {
                 AppEntry ma = byKey.get(k);
                 if (ma != null) {
                     homeKeys.add(ma.idKey);
-                    if (ma.component != null) homePkgs.add(ma.component.getPackageName());
+                    if (ma.component != null) homeScopes.add(ma.component.getPackageName() + "#" + ma.userSerial);
                 }
             }
         }
-        List<AppEntry> apps = computeSurfacedUnreadApps(hiddenSet, byKey, homeKeys, homePkgs);
+        List<AppEntry> apps = computeSurfacedUnreadApps(hiddenSet, byKey, homeKeys, homeScopes);
         if (apps.isEmpty()) return Collections.emptyList();
         List<String> keys = new ArrayList<>(apps.size());
         for (AppEntry a : apps) keys.add(a.idKey);
@@ -2889,12 +3035,15 @@ public class MainActivity extends Activity {
     private void rebuildStreamRows() {
         streamRows.clear();
         letterRowIndex.clear();
+        letterGroupSize.clear();
 
         String rawQuery = searchInput == null ? "" : searchInput.getText().toString().trim();
         String query = rawQuery.toLowerCase(Locale.ROOT);
         Set<String> hiddenSet = new HashSet<>(getStringList(K_HIDDEN));
-        Map<String, AppEntry> byKey = new HashMap<>();
-        for (AppEntry a : allApps) byKey.put(a.idKey, a);
+        Map<String, AppEntry> byKey = appByKeyMap;
+        if (byKey.isEmpty() && !allApps.isEmpty()) {
+            rebuildAppKeyIndex();
+        }
 
         if (searchActive) {
             if (!query.isEmpty()) {
@@ -2916,6 +3065,11 @@ public class MainActivity extends Activity {
                     }
                 }
                 final Map<AppEntry, Integer> rankMap = new HashMap<>();
+                final JSONObject launchCounts = getLaunchCountsJson();
+                final List<String> recentKeys = getStringList(K_RECENT_KEYS);
+                final Map<String, Integer> recentIdx = new HashMap<>();
+                for (int ri = 0; ri < recentKeys.size(); ri++) recentIdx.put(recentKeys.get(ri), ri);
+
                 List<AppEntry> matches = new ArrayList<>();
                 for (AppEntry a : allApps) {
                     if (hiddenSet.contains(a.idKey)) continue;
@@ -2925,10 +3079,27 @@ public class MainActivity extends Activity {
                         matches.add(a);
                     }
                 }
-                Collections.sort(matches, (x, y) -> rankMap.get(x) - rankMap.get(y));
-                if (virtualSettingsApp != null && matchRank(virtualSettingsApp, cleanQ) >= 0) {
-                    matches.add(virtualSettingsApp);
+                if (virtualSettingsApp != null) {
+                    int sRank = matchRank(virtualSettingsApp, cleanQ);
+                    if (sRank >= 0) {
+                        rankMap.put(virtualSettingsApp, sRank);
+                        matches.add(virtualSettingsApp);
+                    }
                 }
+                Collections.sort(matches, (x, y) -> {
+                    int rx = rankMap.get(x);
+                    int ry = rankMap.get(y);
+                    if (rx != ry) return rx - ry;
+                    int ux = launchCounts.optInt(x.idKey, 0);
+                    int uy = launchCounts.optInt(y.idKey, 0);
+                    if (ux != uy) return uy - ux;
+                    Integer rix = recentIdx.get(x.idKey);
+                    Integer riy = recentIdx.get(y.idKey);
+                    if (rix != null || riy != null) {
+                        return (rix != null ? rix : 99) - (riy != null ? riy : 99);
+                    }
+                    return x.fullPy.compareTo(y.fullPy);
+                });
                 for (int i = matches.size() - 1; i >= 0; i--) {
                     streamRows.add(new StreamRow(StreamRow.TYPE_ALL_APP, null, matches.get(i)));
                 }
@@ -2998,14 +3169,14 @@ public class MainActivity extends Activity {
                 favs = getStringList(K_FAVS);
             }
             Set<String> homeKeys = new HashSet<>();
-            Set<String> homePkgs = new HashSet<>();
+            Set<String> homeScopes = new HashSet<>();
             for (String fk : favs) {
                 if (hiddenSet.contains(fk)) continue;
                 AppEntry a = byKey.get(fk);
                 if (a != null) {
                     streamRows.add(new StreamRow(StreamRow.TYPE_FAV_APP, null, a));
                     homeKeys.add(a.idKey);
-                    if (a.component != null) homePkgs.add(a.component.getPackageName());
+                    if (a.component != null) homeScopes.add(a.component.getPackageName() + "#" + a.userSerial);
                 }
             }
             JSONArray folders = getFoldersArray();
@@ -3019,14 +3190,14 @@ public class MainActivity extends Activity {
                             AppEntry ma = byKey.get(fApps.optString(j));
                             if (ma != null) {
                                 homeKeys.add(ma.idKey);
-                                if (ma.component != null) homePkgs.add(ma.component.getPackageName());
+                                if (ma.component != null) homeScopes.add(ma.component.getPackageName() + "#" + ma.userSerial);
                             }
                         }
                     }
                 }
             }
 
-            List<AppEntry> surfaced = computeSurfacedUnreadApps(hiddenSet, byKey, homeKeys, homePkgs);
+            List<AppEntry> surfaced = computeSurfacedUnreadApps(hiddenSet, byKey, homeKeys, homeScopes);
             if (!surfaced.isEmpty()) {
                 List<String> sKeys = new ArrayList<>(surfaced.size());
                 streamRows.add(new StreamRow(StreamRow.TYPE_SURFACED_DIVIDER, null, null));
@@ -3063,6 +3234,7 @@ public class MainActivity extends Activity {
             List<AppEntry> list = entry.getValue();
 
             letterRowIndex.put(g, streamRows.size());
+            letterGroupSize.put(g, list.size());
 
             List<AppEntry> sortedList = new ArrayList<>(list);
             Collections.sort(sortedList, (x, y) -> {
@@ -3087,17 +3259,60 @@ public class MainActivity extends Activity {
         applyOneHandedListPadding();
     }
 
+    private static boolean anyAltStartsWith(String pipeJoined, String q) {
+        if (pipeJoined == null || pipeJoined.isEmpty()) return false;
+        int start = 0;
+        while (start <= pipeJoined.length()) {
+            int sep = pipeJoined.indexOf('|', start);
+            String token = sep < 0 ? pipeJoined.substring(start) : pipeJoined.substring(start, sep);
+            if (token.startsWith(q)) return true;
+            if (sep < 0) break;
+            start = sep + 1;
+        }
+        return false;
+    }
+
+    private static boolean anyAltContains(String pipeJoined, String q) {
+        if (pipeJoined == null || pipeJoined.isEmpty()) return false;
+        int start = 0;
+        while (start <= pipeJoined.length()) {
+            int sep = pipeJoined.indexOf('|', start);
+            String token = sep < 0 ? pipeJoined.substring(start) : pipeJoined.substring(start, sep);
+            if (token.contains(q)) return true;
+            if (sep < 0) break;
+            start = sep + 1;
+        }
+        return false;
+    }
+
     private int matchRank(AppEntry a, String q) {
         String lb = a.label != null ? a.label.toLowerCase(Locale.ROOT) : "";
         if (lb.startsWith(q)) return 0;
-        if (a.iniPy.startsWith(q)) return 1;
+        if (a.iniPy.startsWith(q) || anyAltStartsWith(a.altIniPy, q)) return 1;
         if (a.t9Digits.startsWith(q)) return 2;
-        if (a.fullPy.startsWith(q)) return 3;
+        if (a.fullPy.startsWith(q) || anyAltStartsWith(a.altFullPy, q)) return 3;
         if (lb.contains(q)) return 4;
-        if (a.iniPy.contains(q)) return 5;
-        if (a.fullPy.contains(q)) return 6;
+        if (a.iniPy.contains(q) || anyAltContains(a.altIniPy, q)) return 5;
+        if (a.fullPy.contains(q) || anyAltContains(a.altFullPy, q)) return 6;
         if (a.component != null && a.component.getPackageName().toLowerCase(Locale.ROOT).contains(q)) return 7;
+        if (q.length() >= 3) {
+            if (PinyinEngine.isSubsequenceMatch(a.iniPy, q) || anyAltSubseq(a.altIniPy, q)) return 8;
+            if (!a.fullPy.isEmpty() && q.charAt(0) == a.fullPy.charAt(0) && PinyinEngine.isSubsequenceMatch(a.fullPy, q)) return 9;
+        }
         return -1;
+    }
+
+    private static boolean anyAltSubseq(String pipeJoined, String q) {
+        if (pipeJoined == null || pipeJoined.isEmpty()) return false;
+        int start = 0;
+        while (start <= pipeJoined.length()) {
+            int sep = pipeJoined.indexOf('|', start);
+            String token = sep < 0 ? pipeJoined.substring(start) : pipeJoined.substring(start, sep);
+            if (PinyinEngine.isSubsequenceMatch(token, q)) return true;
+            if (sep < 0) break;
+            start = sep + 1;
+        }
+        return false;
     }
 
     /** 搜索命中词高亮：支持直接子串匹配与拼音首字母位置映射高亮（theme.accent + 粗体）。 */
@@ -3148,8 +3363,24 @@ public class MainActivity extends Activity {
 
     // ---------- 第一页常用应用流与全部应用流渲染适配器 ----------
     private float getRowSpacingMultiplier() {
-        int d = prefs.getInt(K_ROW_DENSITY, 1);
-        return d == 0 ? 0.72f : d == 2 ? 1.35f : 1.0f;
+        return cachedRowSpacingMul;
+    }
+
+    private static final class AppRowHolder {
+        LinearLayout cardRow;
+        TextView gutterView;
+        ImageView iconView;
+        TextView titleView;
+        TextView subNotifView;
+        View popupIndicator;
+        View unreadBadge;
+    }
+
+    private static final class FolderRowHolder {
+        ImageView iv;
+        TextView t1;
+        TextView t2;
+        View dot;
     }
 
     final class StreamAdapter extends BaseAdapter {
@@ -3319,48 +3550,46 @@ public class MainActivity extends Activity {
             }
 
             if (row.type == StreamRow.TYPE_FOLDER) {
-                LinearLayout rowView = convertView instanceof LinearLayout && "folder_row".equals(convertView.getTag())
+                LinearLayout rowView = convertView instanceof LinearLayout && "folder_row".equals(convertView.getTag(R.id.tag_row_type))
                         ? (LinearLayout) convertView : null;
-                ImageView iv;
-                TextView t1, t2;
-                View dot;
+                FolderRowHolder fh;
                 if (rowView == null) {
                     rowView = new LinearLayout(MainActivity.this);
                     rowView.setTag("folder_row");
+                    rowView.setTag(R.id.tag_row_type, "folder_row");
                     rowView.setOrientation(LinearLayout.HORIZONTAL);
                     rowView.setGravity(Gravity.CENTER_VERTICAL);
 
-                    iv = new ImageView(MainActivity.this);
+                    fh = new FolderRowHolder();
+                    fh.iv = new ImageView(MainActivity.this);
                     LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(40), dp(40));
                     ilp.rightMargin = dp(15);
-                    rowView.addView(iv, ilp);
+                    rowView.addView(fh.iv, ilp);
 
                     LinearLayout col = new LinearLayout(MainActivity.this);
                     col.setOrientation(LinearLayout.VERTICAL);
-                    t1 = new TextView(MainActivity.this);
-                    t1.setSingleLine(true);
-                    t1.setEllipsize(TextUtils.TruncateAt.END);
-                    t2 = new TextView(MainActivity.this);
-                    t2.setSingleLine(true);
-                    t2.setEllipsize(TextUtils.TruncateAt.END);
-                    col.addView(t1);
-                    col.addView(t2);
-                    rowView.addView(col, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    fh.t1 = new TextView(MainActivity.this);
+                    fh.t1.setSingleLine(true);
+                    fh.t1.setEllipsize(TextUtils.TruncateAt.END);
+                    fh.t1.setShadowLayer(theme.isLight ? dp(1.0f) : dp(2.2f), 0f, dp(0.6f), theme.isLight ? 0x20FFFFFF : 0x48000000);
+                    fh.t2 = new TextView(MainActivity.this);
+                    fh.t2.setSingleLine(true);
+                    fh.t2.setEllipsize(TextUtils.TruncateAt.END);
+                    col.addView(fh.t1);
+                    col.addView(fh.t2);
+                    rowView.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                    dot = new View(MainActivity.this);
+                    fh.dot = new View(MainActivity.this);
                     GradientDrawable dbg = new GradientDrawable();
                     dbg.setShape(GradientDrawable.OVAL);
                     dbg.setColor(theme.accent);
-                    dot.setBackground(dbg);
+                    fh.dot.setBackground(dbg);
                     LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(7), dp(7));
                     dlp.leftMargin = dp(8);
-                    rowView.addView(dot, dlp);
+                    rowView.addView(fh.dot, dlp);
+                    rowView.setTag(R.id.tag_row_holder, fh);
                 } else {
-                    iv = (ImageView) rowView.getChildAt(0);
-                    LinearLayout col = (LinearLayout) rowView.getChildAt(1);
-                    t1 = (TextView) col.getChildAt(0);
-                    t2 = (TextView) col.getChildAt(1);
-                    dot = rowView.getChildAt(2);
+                    fh = (FolderRowHolder) rowView.getTag(R.id.tag_row_holder);
                 }
 
                 JSONObject fo = getFoldersArray().optJSONObject(row.folderIdx);
@@ -3369,6 +3598,8 @@ public class MainActivity extends Activity {
                 List<Drawable> memberIcons = new ArrayList<>();
                 AppEntry firstValidApp = null;
                 boolean anyUnread = false;
+                NotificationHubService.NotifItem newestMemberNotif = null;
+                AppEntry newestMemberApp = null;
                 int cnt = appsArr != null ? appsArr.length() : 0;
                 for (int i = 0; i < cnt; i++) {
                     AppEntry ma = findAppByKey(appsArr.optString(i));
@@ -3378,17 +3609,27 @@ public class MainActivity extends Activity {
                             Drawable d = getShapedIcon(ma);
                             if (d != null) memberIcons.add(d);
                         }
-                        if (ma.component != null && NotificationHubService.hasUnreadForApp(ma.component.getPackageName(), ma.user)) {
-                            anyUnread = true;
+                        if (ma.component != null) {
+                            String mPkg = ma.component.getPackageName();
+                            if (NotificationHubService.hasUnreadForApp(mPkg, ma.user)) {
+                                anyUnread = true;
+                                if (cachedInlineNotif) {
+                                    NotificationHubService.NotifItem ni = NotificationHubService.getLatestForApp(mPkg, ma.user);
+                                    if (ni != null && (newestMemberNotif == null || ni.postTime > newestMemberNotif.postTime)) {
+                                        newestMemberNotif = ni;
+                                        newestMemberApp = ma;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                boolean showIcons = prefs.getBoolean(K_SHOW_ICONS, true);
-                iv.setVisibility(showIcons ? View.VISIBLE : View.GONE);
+                boolean showIcons = cachedShowIcons;
+                fh.iv.setVisibility(showIcons ? View.VISIBLE : View.GONE);
                 if (showIcons) {
                     StringBuilder fk = new StringBuilder();
-                    fk.append(theme.isLight ? 'L' : 'D').append(':').append(prefs.getInt(K_ICON_SHAPE, 0))
-                            .append(':').append(prefs.getString(K_ICON_PACK, "")).append(':').append(row.folderIdx);
+                    fk.append(theme.isLight ? 'L' : 'D').append(':').append(cachedIconShape)
+                            .append(':').append(cachedIconPack).append(':').append(row.folderIdx);
                     for (int i = 0; i < Math.min(4, cnt); i++) {
                         fk.append('|').append(appsArr.optString(i));
                     }
@@ -3398,32 +3639,38 @@ public class MainActivity extends Activity {
                         cachedFolder = IconPackManager.createFolderIcon(MainActivity.this, memberIcons, Math.max(88, dp(44)), theme);
                         folderIconCache.put(cacheKey, cachedFolder);
                     }
-                    iv.setImageDrawable(cachedFolder);
+                    fh.iv.setImageDrawable(cachedFolder);
                 }
-                t1.setText(row.text);
-                t1.setTextColor(theme.textPrimary);
-                t1.setTypeface(typeface);
-                t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(15.5f));
-                t1.setShadowLayer(theme.isLight ? dp(1.0f) : dp(2.2f), 0f, dp(0.6f), theme.isLight ? 0x20FFFFFF : 0x48000000);
-                if (cnt == 0) {
-                    t2.setText("空文件夹 · 长按选应用");
-                    t2.setVisibility(View.VISIBLE);
+                fh.t1.setText(row.text);
+                fh.t1.setTextColor(theme.textPrimary);
+                fh.t1.setTypeface(typeface);
+                fh.t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(15.5f));
+                boolean hasNotifPreview = newestMemberNotif != null && newestMemberApp != null;
+                if (hasNotifPreview) {
+                    String preview = (newestMemberNotif.title.isEmpty() ? "" : newestMemberNotif.title + "：") + newestMemberNotif.text;
+                    fh.t2.setText(newestMemberApp.label + " · " + preview);
+                    fh.t2.setTextColor(theme.isLight ? 0xB8141824 : 0xCCE2E8F0);
+                    fh.t2.setVisibility(View.VISIBLE);
+                } else if (cnt == 0) {
+                    fh.t2.setText("空文件夹 · 长按选应用");
+                    fh.t2.setTextColor(theme.textSecondary);
+                    fh.t2.setVisibility(View.VISIBLE);
                 } else if (tapLaunchFirst) {
-                    t2.setText("轻点直开 · " + cnt + " 项");
-                    t2.setVisibility(View.VISIBLE);
+                    fh.t2.setText("轻点直开 · " + cnt + " 项");
+                    fh.t2.setTextColor(theme.textSecondary);
+                    fh.t2.setVisibility(View.VISIBLE);
                 } else {
-                    t2.setVisibility(View.GONE);
+                    fh.t2.setVisibility(View.GONE);
                 }
-                t2.setTextColor(theme.textSecondary);
-                t2.setTypeface(typeface);
-                t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.4f));
-                dot.setVisibility(anyUnread ? View.VISIBLE : View.GONE);
+                fh.t2.setTypeface(typeface);
+                fh.t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.6f));
+                fh.dot.setVisibility((anyUnread && !hasNotifPreview) ? View.VISIBLE : View.GONE);
 
-                float mul = getRowSpacingMultiplier();
+                float mul = cachedRowSpacingMul;
                 int vPad = dp(8.5f * mul);
                 rowView.setPadding(dp(2), vPad, dp(12), vPad);
-                if (prefs.getBoolean(K_FAV_CARDS, false)) {
-                    rowView.setBackground(cachedFavCardNormal);
+                if (cachedFavCards) {
+                    rowView.setBackground(hasNotifPreview ? cachedFavCardNotif : cachedFavCardNormal);
                     rowView.setPadding(dp(10), dp(6.5f * mul), dp(14), dp(6.5f * mul));
                 } else {
                     rowView.setBackground(null);
@@ -3460,86 +3707,91 @@ public class MainActivity extends Activity {
 
             boolean isFav = (row.type == StreamRow.TYPE_FAV_APP);
             LinearLayout outerWrap;
-            LinearLayout cardRow;
-            TextView gutterView;
-            ImageView iconView;
-            TextView titleView, subNotifView;
-            View popupIndicator;
-            View unreadBadge;
+            AppRowHolder h;
 
             if (convertView instanceof LinearLayout && "app_row_v2".equals(convertView.getTag())) {
                 outerWrap = (LinearLayout) convertView;
-                cardRow = (LinearLayout) outerWrap.getChildAt(0);
-                gutterView = (TextView) cardRow.getChildAt(0);
-                iconView = (ImageView) cardRow.getChildAt(1);
-                LinearLayout textCol = (LinearLayout) cardRow.getChildAt(2);
-                titleView = (TextView) textCol.getChildAt(0);
-                subNotifView = (TextView) textCol.getChildAt(1);
-                popupIndicator = cardRow.getChildAt(3);
-                unreadBadge = cardRow.getChildAt(4);
+                h = (AppRowHolder) outerWrap.getTag(R.id.tag_row_holder);
             } else {
                 outerWrap = new LinearLayout(MainActivity.this);
                 outerWrap.setOrientation(LinearLayout.VERTICAL);
                 outerWrap.setTag("app_row_v2");
 
-                cardRow = new LinearLayout(MainActivity.this);
-                cardRow.setOrientation(LinearLayout.HORIZONTAL);
-                cardRow.setGravity(Gravity.CENTER_VERTICAL);
+                h = new AppRowHolder();
+                h.cardRow = new LinearLayout(MainActivity.this);
+                h.cardRow.setOrientation(LinearLayout.HORIZONTAL);
+                h.cardRow.setGravity(Gravity.CENTER_VERTICAL);
 
-                gutterView = new TextView(MainActivity.this);
-                gutterView.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                gutterView.setSingleLine(true);
+                h.gutterView = new TextView(MainActivity.this);
+                h.gutterView.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                h.gutterView.setSingleLine(true);
+                h.gutterView.setTypeface(typefaceBold);
 
-                iconView = new ImageView(MainActivity.this);
+                h.iconView = new ImageView(MainActivity.this);
                 LinearLayout textCol = new LinearLayout(MainActivity.this);
                 textCol.setOrientation(LinearLayout.VERTICAL);
 
-                titleView = new TextView(MainActivity.this);
-                titleView.setMaxLines(2);
-                titleView.setHorizontallyScrolling(false);
-                titleView.setEllipsize(TextUtils.TruncateAt.END);
+                h.titleView = new TextView(MainActivity.this);
+                h.titleView.setMaxLines(2);
+                h.titleView.setHorizontallyScrolling(false);
+                h.titleView.setEllipsize(TextUtils.TruncateAt.END);
+                h.titleView.setShadowLayer(
+                        theme.isLight ? dp(1.0f) : dp(2.2f),
+                        0f,
+                        dp(0.6f),
+                        theme.isLight ? 0x20FFFFFF : 0x48000000);
 
-                subNotifView = new TextView(MainActivity.this);
-                subNotifView.setMaxLines(1);
-                subNotifView.setHorizontallyScrolling(false);
-                subNotifView.setEllipsize(TextUtils.TruncateAt.END);
+                h.subNotifView = new TextView(MainActivity.this);
+                h.subNotifView.setMaxLines(1);
+                h.subNotifView.setHorizontallyScrolling(false);
+                h.subNotifView.setEllipsize(TextUtils.TruncateAt.END);
 
-                textCol.addView(titleView);
-                textCol.addView(subNotifView);
+                textCol.addView(h.titleView);
+                textCol.addView(h.subNotifView);
 
-                popupIndicator = new PopupChevronView(MainActivity.this, theme.textSecondary, dpUnit);
+                h.popupIndicator = new PopupChevronView(MainActivity.this, theme.textSecondary, dpUnit);
                 LinearLayout.LayoutParams chevLp = new LinearLayout.LayoutParams(dp(10), dp(12));
                 chevLp.leftMargin = dp(6);
 
-                unreadBadge = new View(MainActivity.this);
+                h.unreadBadge = new View(MainActivity.this);
                 GradientDrawable dotBg = new GradientDrawable();
                 dotBg.setShape(GradientDrawable.OVAL);
                 dotBg.setColor(theme.accent);
-                unreadBadge.setBackground(dotBg);
+                h.unreadBadge.setBackground(dotBg);
 
-                cardRow.addView(gutterView, new LinearLayout.LayoutParams(
+                h.cardRow.addView(h.gutterView, new LinearLayout.LayoutParams(
                         dp(26), ViewGroup.LayoutParams.WRAP_CONTENT));
-                cardRow.addView(iconView);
-                cardRow.addView(textCol, new LinearLayout.LayoutParams(
+                h.cardRow.addView(h.iconView);
+                h.cardRow.addView(textCol, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                cardRow.addView(popupIndicator, chevLp);
+                h.cardRow.addView(h.popupIndicator, chevLp);
                 LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
                 dotLp.leftMargin = dp(8);
-                cardRow.addView(unreadBadge, dotLp);
+                h.cardRow.addView(h.unreadBadge, dotLp);
 
                 final LinearLayout rowAnchor = outerWrap;
-                cardRow.setOnClickListener(v -> {
+                final ImageView rowIconRef = h.iconView;
+                h.cardRow.setOnTouchListener((v, ev) -> {
+                    int act = ev.getActionMasked();
+                    if (act == MotionEvent.ACTION_DOWN) {
+                        v.animate().scaleX(0.975f).scaleY(0.975f).setDuration(65).start();
+                    } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(135)
+                                .setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                                .start();
+                    }
+                    return false;
+                });
+                h.cardRow.setOnClickListener(v -> {
                     if (isWaveScrubbing || (SystemClock.uptimeMillis() - lastWaveReleaseMs) < 220L) {
                         return;
                     }
                     Object tag = v.getTag();
                     if (!(tag instanceof AppEntry)) return;
-                    v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(55)
-                            .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(90).start())
-                            .start();
-                    openAppOrNotificationTarget((AppEntry) tag, v, true);
+                    View anchorSrc = (cachedShowIcons && rowIconRef.getVisibility() == View.VISIBLE) ? rowIconRef : v;
+                    openAppOrNotificationTarget((AppEntry) tag, anchorSrc, true);
                 });
-                cardRow.setOnLongClickListener(v -> {
+                h.cardRow.setOnLongClickListener(v -> {
                     if (isWaveScrubbing) return true;
                     Object tag = v.getTag();
                     if (!(tag instanceof AppEntry)) return true;
@@ -3550,59 +3802,58 @@ public class MainActivity extends Activity {
                     return true;
                 });
 
-                outerWrap.addView(cardRow, new LinearLayout.LayoutParams(
+                outerWrap.addView(h.cardRow, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                outerWrap.setTag(R.id.tag_row_holder, h);
             }
 
             final AppEntry app = row.app;
-            cardRow.setTag(app);
+            h.cardRow.setTag(app);
 
             boolean showGutter = !isFav && row.text != null;
             boolean isGroupHead = showGutter && !row.text.isEmpty();
             if (showGutter) {
-                gutterView.setVisibility(View.VISIBLE);
-                gutterView.setText(row.text);
-                gutterView.setTypeface(Typeface.create(typeface, Typeface.BOLD));
-                gutterView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(13.5f));
+                h.gutterView.setVisibility(View.VISIBLE);
+                h.gutterView.setText(row.text);
+                h.gutterView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(13.5f));
                 boolean isGutterHighlight = highlightedGroup != 0 && row.text.length() == 1 && row.text.charAt(0) == highlightedGroup;
-                gutterView.setTextColor(isGutterHighlight ? theme.accent : theme.textPrimary);
-                gutterView.setAlpha(highlightedGroup == 0 ? 0.62f : (isGutterHighlight ? 1.0f : 0.22f));
+                h.gutterView.setTextColor(isGutterHighlight ? theme.accent : theme.textPrimary);
+                h.gutterView.setAlpha(highlightedGroup == 0 ? 0.62f : (isGutterHighlight ? 1.0f : 0.22f));
             } else {
-                gutterView.setVisibility(View.GONE);
+                h.gutterView.setVisibility(View.GONE);
             }
 
-            boolean showIcons = prefs.getBoolean(K_SHOW_ICONS, true);
+            boolean showIcons = cachedShowIcons;
             int iconBaseDp = isFav ? 40 : 35;
             int iconSize = dp(iconBaseDp * Math.min(textScale, 1.15f));
             int iconRightMargin = dp(isFav ? 15 : 13);
-            ViewGroup.LayoutParams curIlp = iconView.getLayoutParams();
+            ViewGroup.LayoutParams curIlp = h.iconView.getLayoutParams();
             if (!(curIlp instanceof LinearLayout.LayoutParams)
                     || curIlp.width != iconSize
                     || curIlp.height != iconSize
                     || ((LinearLayout.LayoutParams) curIlp).rightMargin != iconRightMargin) {
                 LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(iconSize, iconSize);
                 ilp.rightMargin = iconRightMargin;
-                iconView.setLayoutParams(ilp);
+                h.iconView.setLayoutParams(ilp);
             }
-            iconView.setImageDrawable(getShapedIcon(app));
-            iconView.setVisibility(showIcons ? View.VISIBLE : View.GONE);
+            if (showIcons) {
+                h.iconView.setVisibility(View.VISIBLE);
+                bindShapedIconAsync(app, h.iconView);
+            } else {
+                h.iconView.setVisibility(View.GONE);
+            }
 
             boolean isGroupActive = highlightedGroup != 0 && !isFav && app.groupChar == highlightedGroup;
             boolean isDimmed = highlightedGroup != 0 && !isFav && !isGroupActive;
 
-            titleView.setTextColor(theme.textPrimary);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(isFav ? 15.5f : 14.5f));
-            titleView.setLetterSpacing(0.01f);
-            titleView.setTypeface(isGroupActive ? Typeface.create(typeface, Typeface.BOLD) : typeface);
-            titleView.setShadowLayer(
-                    theme.isLight ? dp(1.0f) : dp(2.2f),
-                    0f,
-                    dp(0.6f),
-                    theme.isLight ? 0x20FFFFFF : 0x48000000);
-            titleView.setText(cleanSearchQ.isEmpty() ? app.label : buildHighlightedLabel(app.label, cleanSearchQ));
+            h.titleView.setTextColor(theme.textPrimary);
+            h.titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(isFav ? 15.5f : 14.5f));
+            h.titleView.setLetterSpacing(0.01f);
+            h.titleView.setTypeface(isGroupActive ? typefaceBold : typeface);
+            h.titleView.setText(cleanSearchQ.isEmpty() ? app.label : buildHighlightedLabel(app.label, cleanSearchQ));
 
             String pkg = app.component != null ? app.component.getPackageName() : "";
-            boolean useFavCards = isFav && prefs.getBoolean(K_FAV_CARDS, false);
+            boolean useFavCards = isFav && cachedFavCards;
             boolean hasUnread = !pkg.isEmpty() && NotificationHubService.hasUnreadForApp(pkg, app.user);
             boolean hasPopupChildren = isFav && hasAppPopupChildren(app.idKey);
             int screenW = getResources().getDisplayMetrics().widthPixels;
@@ -3610,12 +3861,12 @@ public class MainActivity extends Activity {
                     + (showIcons ? (iconBaseDp * Math.min(textScale, 1.15f) + 14) : 0)
                     + (useFavCards ? 28 : 12) + (hasUnread ? 15 : 0) + (hasPopupChildren ? 16 : 0));
             int availTextW = Math.max(dp(185), screenW - reservedW);
-            titleView.setMaxWidth(availTextW);
-            subNotifView.setMaxWidth(availTextW);
+            h.titleView.setMaxWidth(availTextW);
+            h.subNotifView.setMaxWidth(availTextW);
 
             outerWrap.setAlpha(isDimmed ? 0.30f : 1.0f);
 
-            NotificationHubService.NotifItem notif = (!pkg.isEmpty() && prefs.getBoolean(K_INLINE_NOTIF, true))
+            NotificationHubService.NotifItem notif = (!pkg.isEmpty() && cachedInlineNotif)
                     ? NotificationHubService.getLatestForApp(pkg, app.user) : null;
             int notifCount = !pkg.isEmpty() ? NotificationHubService.getCountForApp(pkg, app.user) : 0;
             boolean hasNotif = (notif != null);
@@ -3623,30 +3874,30 @@ public class MainActivity extends Activity {
             if (hasNotif) {
                 String extraCount = notifCount > 1 ? (" · +" + (notifCount - 1)) : "";
                 String summary = (notif.title.isEmpty() ? "" : notif.title + "：") + notif.text + extraCount;
-                subNotifView.setText(summary);
-                subNotifView.setTextColor(theme.isLight ? 0xB8141824 : 0xCCE2E8F0);
-                subNotifView.setTypeface(typeface);
-                subNotifView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.8f));
-                subNotifView.setVisibility(View.VISIBLE);
+                h.subNotifView.setText(summary);
+                h.subNotifView.setTextColor(theme.isLight ? 0xB8141824 : 0xCCE2E8F0);
+                h.subNotifView.setTypeface(typeface);
+                h.subNotifView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.8f));
+                h.subNotifView.setVisibility(View.VISIBLE);
             } else {
-                subNotifView.setVisibility(View.GONE);
+                h.subNotifView.setVisibility(View.GONE);
             }
 
             // 已挂载 App Pop-up 子应用的首页行展示极克制微弱指示小箭头
-            popupIndicator.setVisibility(hasPopupChildren ? View.VISIBLE : View.GONE);
+            h.popupIndicator.setVisibility(hasPopupChildren ? View.VISIBLE : View.GONE);
             // 已有内联通知摘要时不再重复叠加圆点，保持原生 Niagara 视觉克制
-            unreadBadge.setVisibility((hasUnread && !hasNotif) ? View.VISIBLE : View.GONE);
+            h.unreadBadge.setVisibility((hasUnread && !hasNotif) ? View.VISIBLE : View.GONE);
 
-            float mul = getRowSpacingMultiplier();
+            float mul = cachedRowSpacingMul;
             if (useFavCards) {
-                cardRow.setBackground(hasNotif ? cachedFavCardNotif : cachedFavCardNormal);
+                h.cardRow.setBackground(hasNotif ? cachedFavCardNotif : cachedFavCardNormal);
                 int vPad = dp(6.5f * mul);
-                cardRow.setPadding(dp(10), vPad, dp(14), vPad);
+                h.cardRow.setPadding(dp(10), vPad, dp(14), vPad);
                 outerWrap.setPadding(0, dp(2.2f * mul), dp(4), dp(2.2f * mul));
             } else {
-                cardRow.setBackground(null);
+                h.cardRow.setBackground(null);
                 int vPad = dp((isFav ? 8.5f : 6.0f) * mul);
-                cardRow.setPadding(dp(2), vPad, dp(12), vPad);
+                h.cardRow.setPadding(dp(2), vPad, dp(12), vPad);
                 int groupTopGap = (isGroupHead && position > 0) ? dp(7f * mul) : 0;
                 outerWrap.setPadding(0, groupTopGap, 0, 0);
             }
@@ -3703,17 +3954,75 @@ public class MainActivity extends Activity {
         return val != null ? val : "";
     }
 
+    private void rebuildAppKeyIndex() {
+        appByKeyMap.clear();
+        for (AppEntry a : allApps) {
+            if (a != null && a.idKey != null) appByKeyMap.put(a.idKey, a);
+        }
+    }
+
+    private String iconCacheKey(AppEntry app) {
+        String customSpec = getCustomIconSpecCached(app.idKey);
+        int modeSignature = cachedIconShape * 1000003 ^ cachedIconPack.hashCode() ^ customSpec.hashCode();
+        return app.idKey + "#" + modeSignature;
+    }
+
+    private void bindShapedIconAsync(final AppEntry app, final ImageView iv) {
+        if (app == null || iv == null) return;
+        final String key = iconCacheKey(app);
+        iv.setTag(R.id.tag_icon_key, key);
+        Drawable cached = shapedIconCache.get(key);
+        if (cached != null) {
+            iv.setImageDrawable(cached);
+            return;
+        }
+        String customSpec = getCustomIconSpecCached(app.idKey);
+        int modeSignature = cachedIconShape * 1000003 ^ cachedIconPack.hashCode() ^ customSpec.hashCode();
+        if (app.shapedIcon != null && app.shapedMode == modeSignature) {
+            shapedIconCache.put(key, app.shapedIcon);
+            iv.setImageDrawable(app.shapedIcon);
+            return;
+        }
+        if (app.rawIcon != null) {
+            iv.setImageDrawable(app.rawIcon);
+        }
+        if (pendingIconJobs.add(key)) {
+            final java.lang.ref.WeakReference<ImageView> ivRef = new java.lang.ref.WeakReference<>(iv);
+            AppExecutors.getInstance().computation().execute(() -> {
+                final Drawable rendered = getShapedIcon(app);
+                pendingIconJobs.remove(key);
+                if (rendered != null) {
+                    shapedIconCache.put(key, rendered);
+                    uiHandler.post(() -> {
+                        ImageView target = ivRef.get();
+                        if (target != null && key.equals(target.getTag(R.id.tag_icon_key))) {
+                            target.setImageDrawable(rendered);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
     private void invalidateCustomIconsCache() {
         customIconsCache = null;
         folderIconCache.clear();
+        shapedIconCache.evictAll();
     }
 
     Drawable getShapedIcon(AppEntry app) {
-        int shape = Math.max(0, Math.min(ICON_SHAPES.length - 1, prefs.getInt(K_ICON_SHAPE, 0)));
-        String activePack = prefs.getString(K_ICON_PACK, "");
+        int shape = cachedIconShape;
+        String activePack = cachedIconPack;
         String customSpec = getCustomIconSpecCached(app.idKey);
         int modeSignature = shape * 1000003 ^ activePack.hashCode() ^ customSpec.hashCode();
         if (app.shapedIcon != null && app.shapedMode == modeSignature) return app.shapedIcon;
+        String cacheKey = app.idKey + "#" + modeSignature;
+        Drawable lruHit = shapedIconCache.get(cacheKey);
+        if (lruHit != null) {
+            app.shapedIcon = lruHit;
+            app.shapedMode = modeSignature;
+            return lruHit;
+        }
         if (app.rawIcon == null) return app.shapedIcon;
         try {
             int size = Math.max(96, dp(48));
@@ -3865,6 +4174,7 @@ public class MainActivity extends Activity {
 
             app.shapedIcon = new BitmapDrawable(getResources(), finalBmp);
             app.shapedMode = modeSignature;
+            shapedIconCache.put(app.idKey + "#" + modeSignature, app.shapedIcon);
             return app.shapedIcon;
         } catch (Throwable t) {
             return app.rawIcon;
@@ -3991,11 +4301,7 @@ public class MainActivity extends Activity {
                 CharSequence cs = ri.loadLabel(getPackageManager());
                 xb.rawLabel = (cs != null && cs.length() > 0) ? cs.toString() : "小布助手";
                 xb.label = xb.rawLabel;
-                String[] keys = PinyinEngine.buildSearchKeys(xb.label);
-                xb.fullPy = keys[0];
-                xb.iniPy = keys[1];
-                xb.t9Digits = keys[2];
-                xb.groupChar = PinyinEngine.groupLetter(xb.label);
+                assignAppSearchKeys(xb);
                 try { xb.rawIcon = ri.loadIcon(getPackageManager()); } catch (Throwable ignored) {}
                 if (xb.rawIcon == null) xb.rawIcon = getDrawable(android.R.drawable.sym_def_app_icon);
                 getShapedIcon(xb);
@@ -4014,11 +4320,7 @@ public class MainActivity extends Activity {
                     xb.idKey = "virtual_xiaobu_ai";
                     xb.rawLabel = "小布助手";
                     xb.label = "小布助手";
-                    String[] keys = PinyinEngine.buildSearchKeys(xb.label);
-                    xb.fullPy = keys[0];
-                    xb.iniPy = keys[1];
-                    xb.t9Digits = keys[2];
-                    xb.groupChar = PinyinEngine.groupLetter(xb.label);
+                    assignAppSearchKeys(xb);
                     try {
                         xb.rawIcon = pi.applicationInfo.loadIcon(getPackageManager());
                     } catch (Throwable ignored) {}
@@ -4040,11 +4342,7 @@ public class MainActivity extends Activity {
             xb.idKey = "virtual_xiaobu_ai";
             xb.rawLabel = "小布助手";
             xb.label = "小布助手";
-            String[] keys = PinyinEngine.buildSearchKeys(xb.label);
-            xb.fullPy = keys[0];
-            xb.iniPy = keys[1];
-            xb.t9Digits = keys[2];
-            xb.groupChar = PinyinEngine.groupLetter(xb.label);
+            assignAppSearchKeys(xb);
             xb.rawIcon = getDrawable(android.R.drawable.sym_def_app_icon);
             getShapedIcon(xb);
             loaded.add(xb);
@@ -4234,17 +4532,21 @@ public class MainActivity extends Activity {
     }
 
     private void recordAppLaunch(AppEntry app) {
-        try {
-            JSONObject counts = getLaunchCountsJson();
-            counts.put(app.idKey, counts.optInt(app.idKey, 0) + 1);
-            prefs.edit().putString(K_LAUNCH_COUNTS, counts.toString()).apply();
+        if (app == null || app.idKey == null) return;
+        synchronized (launchStatsLock) {
+            try {
+                JSONObject counts = getLaunchCountsJson();
+                counts.put(app.idKey, counts.optInt(app.idKey, 0) + 1);
+                cachedLaunchCountsJson = counts;
+                prefs.edit().putString(K_LAUNCH_COUNTS, counts.toString()).apply();
 
-            List<String> recents = getStringList(K_RECENT_KEYS);
-            recents.remove(app.idKey);
-            recents.add(0, app.idKey);
-            while (recents.size() > 8) recents.remove(recents.size() - 1);
-            putStringList(K_RECENT_KEYS, recents);
-        } catch (Throwable ignored) {}
+                List<String> recents = getStringList(K_RECENT_KEYS);
+                recents.remove(app.idKey);
+                recents.add(0, app.idKey);
+                while (recents.size() > 8) recents.remove(recents.size() - 1);
+                putStringList(K_RECENT_KEYS, recents);
+            } catch (Throwable ignored) {}
+        }
     }
 
     // ---------- 底部毛玻璃抽屉与控制中心 ----------
@@ -4276,6 +4578,11 @@ public class MainActivity extends Activity {
         scroll.addView(container);
 
         scroll.setBackground(theme.sheetPanelBackground(dpUnit));
+        scroll.setAlpha(0f);
+        scroll.setTranslationY(dp(24));
+        scroll.animate().alpha(1f).translationY(0f).setDuration(200L)
+                .setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                .start();
 
         dlg.setContentView(scroll);
         Window w = dlg.getWindow();
@@ -4459,13 +4766,16 @@ public class MainActivity extends Activity {
                 final int curShape = prefs.getInt(K_ICON_SHAPE, 0);
                 showSingleChoiceDialog("选择图标造型", ICON_SHAPES, curShape, idx -> {
                     prefs.edit().putInt(K_ICON_SHAPE, idx).apply();
+                    syncCachedDisplayPrefs();
                     folderIconCache.clear();
+                    shapedIconCache.evictAll();
                     loadInstalledAppsAsync();
                 });
             }
             @Override public void showIconPackPicker() { showIconPackPickerDialog(); }
             @Override public void onShowIconsChanged(boolean on) {
                 prefs.edit().putBoolean(K_SHOW_ICONS, on).apply();
+                syncCachedDisplayPrefs();
                 if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
             }
             @Override public void onOneHandGravityChanged(boolean on) {
@@ -4519,12 +4829,14 @@ public class MainActivity extends Activity {
             }
             @Override public void onFavCardsChanged(boolean on) {
                 prefs.edit().putBoolean(K_FAV_CARDS, on).apply();
+                syncCachedDisplayPrefs();
                 if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
             }
             @Override public void showDensityPicker() {
                 final int curDensity = prefs.getInt(K_ROW_DENSITY, 1);
                 showSingleChoiceDialog("列表疏密程度", DENSITY_NAMES, curDensity, idx -> {
                     prefs.edit().putInt(K_ROW_DENSITY, idx).apply();
+                    syncCachedDisplayPrefs();
                     if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
                     applyOneHandedListPadding();
                 });
@@ -4564,6 +4876,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onInlineNotifChanged(boolean on) {
                 prefs.edit().putBoolean(K_INLINE_NOTIF, on).apply();
+                syncCachedDisplayPrefs();
                 if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
             }
             @Override public void onKeepAliveChanged(boolean on) {
@@ -4641,8 +4954,10 @@ public class MainActivity extends Activity {
         showSingleChoiceDialog("选择第三方图标包", labels, sel, idx -> {
             String chosen = pkgs[idx];
             prefs.edit().putString(K_ICON_PACK, chosen).apply();
+            syncCachedDisplayPrefs();
             IconPackManager.loadPack(MainActivity.this, chosen);
             folderIconCache.clear();
+            shapedIconCache.evictAll();
             loadInstalledAppsAsync();
             Toast.makeText(MainActivity.this, "已应用图标包：" + labels[idx].split("  \\(")[0], Toast.LENGTH_SHORT).show();
         });
@@ -4969,11 +5284,17 @@ public class MainActivity extends Activity {
 
     // ---------- 文件夹管理 ----------
     private JSONArray getFoldersArray() {
-        try { return new JSONArray(prefs.getString(K_FOLDERS, "[]")); }
-        catch (Throwable t) { return new JSONArray(); }
+        if (cachedFoldersArray != null) return cachedFoldersArray;
+        try {
+            cachedFoldersArray = new JSONArray(prefs.getString(K_FOLDERS, "[]"));
+        } catch (Throwable t) {
+            cachedFoldersArray = new JSONArray();
+        }
+        return cachedFoldersArray;
     }
 
     private void saveFoldersArray(JSONArray arr) {
+        cachedFoldersArray = arr;
         prefs.edit().putString(K_FOLDERS, arr.toString()).apply();
         folderIconCache.clear();
         rebuildStreamRows();
@@ -5224,10 +5545,28 @@ public class MainActivity extends Activity {
         }
         String title = meta.getString(MediaMetadata.METADATA_KEY_TITLE);
         String artist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST);
-        Bitmap art = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
-        if (art == null) art = meta.getBitmap(MediaMetadata.METADATA_KEY_ART);
+        String trackKey = title + "|" + (artist == null ? "" : artist);
+        if (!trackKey.equals(lastMediaTrackKey)) {
+            lastMediaTrackKey = trackKey;
+            mediaUserDismissed = false;
+            mediaPausedSinceMs = 0L;
+        }
         PlaybackState st = activeMediaController.getPlaybackState();
         boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
+        long nowUptime = SystemClock.uptimeMillis();
+        if (playing) {
+            mediaPausedSinceMs = 0L;
+            mediaUserDismissed = false;
+        } else {
+            if (mediaPausedSinceMs == 0L) mediaPausedSinceMs = nowUptime;
+            if (mediaUserDismissed || (nowUptime - mediaPausedSinceMs) >= 600_000L) {
+                niagaraHeaderView.updateMedia(null, null, null, false, 0L, 0L);
+                if (wasVisible) applyOneHandedListPadding();
+                return;
+            }
+        }
+        Bitmap art = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+        if (art == null) art = meta.getBitmap(MediaMetadata.METADATA_KEY_ART);
         long dur = meta.getLong(MediaMetadata.METADATA_KEY_DURATION);
         long pos = st == null ? 0 : st.getPosition();
         if (playing && st != null && st.getLastPositionUpdateTime() > 0) {
@@ -5236,6 +5575,7 @@ public class MainActivity extends Activity {
         niagaraHeaderView.updateMedia(art, title, artist, playing, pos, dur);
         if (!wasVisible) applyOneHandedListPadding();
         if (playing && isResumed && dur > 0) uiHandler.postDelayed(mediaProgressTicker, 1000);
+        else if (!playing && isResumed) uiHandler.postDelayed(mediaProgressTicker, 60_000L);
     }
 
     private void triggerMediaTransport(int which) {
@@ -5529,6 +5869,7 @@ public class MainActivity extends Activity {
             sortAppList(cached);
             allApps.clear();
             allApps.addAll(cached);
+            rebuildAppKeyIndex();
             rebuildStreamRows();
         } catch (Throwable ignored) {}
     }
@@ -5650,22 +5991,27 @@ public class MainActivity extends Activity {
                     if ((inAllAppsMode || searchActive) && streamListView != null) {
                         float p = backEvent.getProgress();
                         float s = 1f - 0.08f * p;
+                        int edgeDir = backEvent.getSwipeEdge() == android.window.BackEvent.EDGE_LEFT ? 1 : -1;
                         streamListView.setScaleX(s);
                         streamListView.setScaleY(s);
+                        streamListView.setTranslationX(edgeDir * dp(18) * p);
                         streamListView.setAlpha(1f - 0.35f * p);
+                        if (backdropView != null) backdropView.setSearchTransitionProgress(searchActive ? (1f - p * 0.45f) : 0f);
                     }
                 }
                 @Override
                 public void onBackCancelled() {
                     if (streamListView != null) {
-                        streamListView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).start();
+                        streamListView.animate().scaleX(1f).scaleY(1f).translationX(0f).alpha(1f).setDuration(140).start();
                     }
+                    if (backdropView != null && searchActive) backdropView.setSearchTransitionProgress(1f);
                 }
                 @Override
                 public void onBackInvoked() {
                     if (streamListView != null) {
                         streamListView.setScaleX(1f);
                         streamListView.setScaleY(1f);
+                        streamListView.setTranslationX(0f);
                         streamListView.setAlpha(1f);
                     }
                     handleBackAction();
@@ -5722,6 +6068,9 @@ public class MainActivity extends Activity {
     }
 
     private AppEntry findAppByKey(String idKey) {
+        if (idKey == null) return null;
+        AppEntry hit = appByKeyMap.get(idKey);
+        if (hit != null) return hit;
         for (AppEntry a : allApps) if (a.idKey.equals(idKey)) return a;
         return null;
     }
@@ -5753,8 +6102,15 @@ public class MainActivity extends Activity {
     }
 
     private JSONObject getLaunchCountsJson() {
-        try { return new JSONObject(prefs.getString(K_LAUNCH_COUNTS, "{}")); }
-        catch (Throwable t) { return new JSONObject(); }
+        synchronized (launchStatsLock) {
+            if (cachedLaunchCountsJson != null) return cachedLaunchCountsJson;
+            try {
+                cachedLaunchCountsJson = new JSONObject(prefs.getString(K_LAUNCH_COUNTS, "{}"));
+            } catch (Throwable t) {
+                cachedLaunchCountsJson = new JSONObject();
+            }
+            return cachedLaunchCountsJson;
+        }
     }
 
     private void copyToClipboard(String text) {

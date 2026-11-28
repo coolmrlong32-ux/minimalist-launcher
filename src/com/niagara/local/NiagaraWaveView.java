@@ -38,7 +38,7 @@ import java.util.Set;
 final class NiagaraWaveView extends View {
 
     interface Listener {
-        void onWaveScrub(int index, char letter, float normX, float normY, float strength, boolean pullArmed);
+        void onWaveScrub(int index, char letter, float subFrac, float normX, float normY, float strength, boolean pullArmed);
         void onWaveRelease(int index, char letter, boolean triggerPullLaunch);
         void onWaveBackSwipe();
     }
@@ -91,6 +91,7 @@ final class NiagaraWaveView extends View {
     private float touchY = -1f;
     private float smoothY = -1f;
     private float velocityY = 0f;
+    private long lastDrawUptimeMs = 0L;
     private float pullDepthPx = 0f;
     private float waveStrength = 0f;
     private int activeIdx = -1;
@@ -206,6 +207,7 @@ final class NiagaraWaveView extends View {
         touchY = -1f;
         smoothY = -1f;
         velocityY = 0f;
+        lastDrawUptimeMs = 0L;
         restoreIdleExclusions();
         if (releaseAnim != null) releaseAnim.cancel();
         if (pullExpandAnim != null) pullExpandAnim.cancel();
@@ -316,21 +318,25 @@ final class NiagaraWaveView extends View {
         float dir = alignLeft ? 1f : -1f;
 
         if (touchY >= 0 && waveEngaged) {
+            long nowDraw = SystemClock.uptimeMillis();
+            float dt = lastDrawUptimeMs > 0L ? Math.max(4f, Math.min(32f, nowDraw - lastDrawUptimeMs)) : 8.3f;
+            lastDrawUptimeMs = nowDraw;
             if (smoothY < 0) {
                 smoothY = touchY;
                 velocityY = 0f;
             } else {
-                // 过阻尼弹簧跟随：v' = 0.20v + 0.30Δ，特征根均为实数（≈0.5/0.4），无过冲、无抖动，跟手且顺滑
+                // 帧率无关指数平滑：60Hz/90Hz/120Hz 均保持一致阻尼跟手度
                 float diff = touchY - smoothY;
-                velocityY = velocityY * 0.20f + diff * 0.30f;
-                smoothY += velocityY;
-                if (Math.abs(diff) > 0.35f || Math.abs(velocityY) > 0.25f) {
+                float alpha = 1f - (float) Math.exp(-dt / 22.0);
+                smoothY += diff * alpha;
+                if (Math.abs(touchY - smoothY) > 0.35f) {
                     postInvalidateOnAnimation();
                 } else {
                     smoothY = touchY;
-                    velocityY = 0f;
                 }
             }
+        } else {
+            lastDrawUptimeMs = 0L;
         }
 
         float sigma = WAVE_SIGMA_DP * dp;
@@ -461,6 +467,7 @@ final class NiagaraWaveView extends View {
         pullArmed = false;
         smoothY = y;
         velocityY = 0f;
+        lastDrawUptimeMs = SystemClock.uptimeMillis();
         applyDynamicExclusion(y, fromLeft);
         animateStrength(1f);
         if (!scrubActive) {
@@ -511,9 +518,11 @@ final class NiagaraWaveView extends View {
         touchY = Math.max(0f, Math.min(getHeight() - 1f, y));
         pullDepthPx = Math.max(0f, inwardDepthPx);
 
+        float slot = slotHeight();
         float refY = smoothY >= 0 ? (smoothY * 0.5f + touchY * 0.5f) : touchY;
-        int idx = (int) (refY / slotHeight());
+        int idx = (int) (refY / slot);
         idx = Math.max(0, Math.min(symbols.length() - 1, idx));
+        float subFrac = Math.max(0f, Math.min(1f, (refY - idx * slot) / slot));
 
         char ch = symbols.charAt(idx);
         boolean nowArmed = pullLaunchEnabled
@@ -541,6 +550,7 @@ final class NiagaraWaveView extends View {
             listener.onWaveScrub(
                     activeIdx,
                     symbols.charAt(activeIdx),
+                    subFrac,
                     fromLeft ? 0.15f : 0.85f,
                     touchY / getHeight(),
                     Math.max(0.3f, waveStrength),
@@ -566,8 +576,8 @@ final class NiagaraWaveView extends View {
             waveEngaged = false;
             backSwipeHandled = false;
             pullArmed = false;
-            // 缩减停顿判定至 70ms，零迟滞切入流体字母波浪
-            postDelayed(delayedEngageTask, 70L);
+            // 缩短停顿判定至 35ms，搭上边缘即刻涌出流体字母波浪
+            postDelayed(delayedEngageTask, 35L);
             return true;
         }
         if (action == MotionEvent.ACTION_MOVE) {
@@ -624,7 +634,7 @@ final class NiagaraWaveView extends View {
                             return true;
                         }
                         if (listener != null) {
-                            listener.onWaveScrub(tapIdx, tapChar, fromLeft ? 0.15f : 0.85f, touchY / getHeight(), 0.5f, false);
+                            listener.onWaveScrub(tapIdx, tapChar, 0f, fromLeft ? 0.15f : 0.85f, touchY / getHeight(), 0.5f, false);
                             listener.onWaveRelease(tapIdx, tapChar, false);
                         }
                     }
@@ -664,8 +674,8 @@ final class NiagaraWaveView extends View {
     private void animateStrength(final float target) {
         if (releaseAnim != null) releaseAnim.cancel();
         releaseAnim = ValueAnimator.ofFloat(waveStrength, target);
-        releaseAnim.setDuration(target > 0f ? 165 : 260);
-        if (target > 0f) releaseAnim.setInterpolator(new OvershootInterpolator(1.06f));
+        releaseAnim.setDuration(target > 0f ? 150 : 240);
+        if (target > 0f) releaseAnim.setInterpolator(new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f));
         else releaseAnim.setInterpolator(new PathInterpolator(0.25f, 1.0f, 0.5f, 1.0f));
         releaseAnim.addUpdateListener(va -> {
             waveStrength = (float) va.getAnimatedValue();
@@ -673,6 +683,7 @@ final class NiagaraWaveView extends View {
                 touchY = -1f;
                 smoothY = -1f;
                 velocityY = 0f;
+                lastDrawUptimeMs = 0L;
                 activeIdx = -1;
             }
             invalidate();

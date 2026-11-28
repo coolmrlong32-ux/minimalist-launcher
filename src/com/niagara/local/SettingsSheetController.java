@@ -588,6 +588,11 @@ final class SettingsSheetController {
             w.setDimAmount(0.42f);
             w.setWindowAnimations(android.R.style.Animation_InputMethod);
         }
+        root.setAlpha(0f);
+        root.setTranslationY(24f * dp);
+        root.animate().alpha(1f).translationY(0f).setDuration(200L)
+                .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                .start();
         dlg.show();
         return dlg;
     }

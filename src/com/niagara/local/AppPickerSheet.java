@@ -299,6 +299,7 @@ final class AppPickerSheet {
         int maxH = Math.round(ctx.getResources().getDisplayMetrics().heightPixels * 0.82f);
         dlg.setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
         applySheetWindow(dlg, maxH);
+        animateSheetEntrance(root, dp);
         dlg.show();
         return dlg;
     }
@@ -451,8 +452,17 @@ final class AppPickerSheet {
                 dpx(dp, 145) + keys.size() * dpx(dp, 58));
         dlg.setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, estH));
         applySheetWindow(dlg, estH);
+        animateSheetEntrance(root, dp);
         dlg.show();
         return dlg;
+    }
+
+    private static void animateSheetEntrance(final View root, float dp) {
+        root.setAlpha(0f);
+        root.setTranslationY(24f * dp);
+        root.animate().alpha(1f).translationY(0f).setDuration(200L)
+                .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                .start();
     }
 
     private static void updateDragRowLabels(LinearLayout listCol, List<String> keys, Map<String, MainActivity.AppEntry> byKey) {

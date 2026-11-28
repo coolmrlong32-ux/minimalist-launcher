@@ -1,5 +1,7 @@
 ﻿# Build outputs
 build/
+dist/
+tests/out/
 *.apk
 *.aab
 *.dex

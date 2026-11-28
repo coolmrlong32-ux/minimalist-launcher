@@ -8,6 +8,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcelable;
 import android.os.UserHandle;
 import android.service.notification.NotificationListenerService;
@@ -47,6 +49,28 @@ public class NotificationHubService extends NotificationListenerService {
         /** 不含 RemoteInput 的常规动作（标记已读/暂停等），至多保留 2 个供 Pop-up 渲染为胶囊钮。 */
         List<Notification.Action> plainActions = Collections.emptyList();
     }
+
+    static final class NotifScope {
+        final String pkg;
+        final UserHandle user;
+        final long latestPostTime;
+
+        NotifScope(String pkg, UserHandle user, long latestPostTime) {
+            this.pkg = pkg;
+            this.user = user;
+            this.latestPostTime = latestPostTime;
+        }
+    }
+
+    private static final Handler REBUILD_HANDLER = new Handler(Looper.getMainLooper());
+    private static final long REBUILD_DEBOUNCE_MS = 120L;
+    private final Runnable debouncedRebuildTask = () -> {
+        AppExecutors.getInstance().computation().execute(() -> {
+            try {
+                rebuildSnapshot();
+            } catch (Throwable ignored) {}
+        });
+    };
 
     static volatile Set<String> activePackages = Collections.emptySet();
     static volatile Map<String, NotifItem> latestByPkg = Collections.emptyMap();
@@ -185,6 +209,7 @@ public class NotificationHubService extends NotificationListenerService {
 
     @Override
     public void onListenerDisconnected() {
+        REBUILD_HANDLER.removeCallbacks(debouncedRebuildTask);
         instance = null;
         activePackages = Collections.emptySet();
         latestByPkg = Collections.emptyMap();
@@ -196,14 +221,31 @@ public class NotificationHubService extends NotificationListenerService {
         notifyLauncher();
     }
 
+    private static boolean shouldIgnoreOngoingNoise(StatusBarNotification sbn) {
+        if (sbn == null || !sbn.isOngoing()) return false;
+        Notification n = sbn.getNotification();
+        if (n == null || n.extras == null) return true;
+        String[] tt = new String[2];
+        extractRichTitleAndText(n, n.extras, tt);
+        if (isWeatherNotification(sbn.getPackageName(), tt[0], tt[1])) return false;
+        return !sbn.getPackageName().equals(weatherPackage);
+    }
+
+    private void scheduleDebouncedRebuild() {
+        REBUILD_HANDLER.removeCallbacks(debouncedRebuildTask);
+        REBUILD_HANDLER.postDelayed(debouncedRebuildTask, REBUILD_DEBOUNCE_MS);
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
-        rebuildSnapshot();
+        if (shouldIgnoreOngoingNoise(sbn)) return;
+        scheduleDebouncedRebuild();
     }
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
-        rebuildSnapshot();
+        if (shouldIgnoreOngoingNoise(sbn)) return;
+        scheduleDebouncedRebuild();
     }
 
     /** 回到桌面时由后台线程主动重校验系统当前活跃通知，防止应用内已读后桌面残留旧通知。 */
@@ -563,29 +605,41 @@ public class NotificationHubService extends NotificationListenerService {
         return false;
     }
 
-    /** 返回当前拥有可清除未读通知的包名列表，按最新消息时间倒序排列（供首页动态通知浮现使用）。 */
-    static List<String> getNotifiedPackagesOrderedByTime() {
+    /** 返回当前拥有可清除未读通知的 (包名, UserHandle) 列表，按最新消息时间倒序排列（支持主号与分身独立浮现）。 */
+    static List<NotifScope> getNotifiedScopesOrderedByTime() {
         Map<String, List<NotifItem>> src = allByPkg;
         if (src == null || src.isEmpty()) return Collections.emptyList();
-        List<NotifItem> newestPerPkg = new ArrayList<>();
+        Map<String, NotifItem> newestPerScope = new HashMap<>();
         for (Map.Entry<String, List<NotifItem>> e : src.entrySet()) {
             List<NotifItem> items = e.getValue();
             if (items == null || items.isEmpty()) continue;
-            NotifItem best = null;
             for (NotifItem it : items) {
-                if (it != null && it.isClearable) {
-                    if (best == null || it.postTime > best.postTime) {
-                        best = it;
-                    }
+                if (it == null || !it.isClearable || it.pkg == null) continue;
+                String sk = scopeKey(it.pkg, it.user);
+                NotifItem prev = newestPerScope.get(sk);
+                if (prev == null || it.postTime > prev.postTime) {
+                    newestPerScope.put(sk, it);
                 }
             }
-            if (best != null) newestPerPkg.add(best);
         }
-        if (newestPerPkg.isEmpty()) return Collections.emptyList();
-        Collections.sort(newestPerPkg, (a, b) -> Long.compare(b.postTime, a.postTime));
-        List<String> pkgs = new ArrayList<>(newestPerPkg.size());
-        for (NotifItem it : newestPerPkg) {
-            if (it.pkg != null) pkgs.add(it.pkg);
+        if (newestPerScope.isEmpty()) return Collections.emptyList();
+        List<NotifItem> sorted = new ArrayList<>(newestPerScope.values());
+        Collections.sort(sorted, (a, b) -> Long.compare(b.postTime, a.postTime));
+        List<NotifScope> out = new ArrayList<>(sorted.size());
+        for (NotifItem it : sorted) {
+            out.add(new NotifScope(it.pkg, it.user, it.postTime));
+        }
+        return out;
+    }
+
+    /** 返回当前拥有可清除未读通知的包名列表，按最新消息时间倒序排列（供兼容调用）。 */
+    static List<String> getNotifiedPackagesOrderedByTime() {
+        List<NotifScope> scopes = getNotifiedScopesOrderedByTime();
+        if (scopes.isEmpty()) return Collections.emptyList();
+        List<String> pkgs = new ArrayList<>(scopes.size());
+        Set<String> seen = new HashSet<>();
+        for (NotifScope s : scopes) {
+            if (s.pkg != null && seen.add(s.pkg)) pkgs.add(s.pkg);
         }
         return pkgs;
     }

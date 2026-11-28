@@ -15,11 +15,14 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -86,6 +89,7 @@ final class PopupCardController {
 
     private final Host host;
     private FrameLayout activeScrim;
+    private ScrollView activeCard;
     private int touchSlopPx = 0;
 
     PopupCardController(Host host) {
@@ -98,19 +102,30 @@ final class PopupCardController {
 
     void dismiss(boolean animate) {
         final FrameLayout scrim = activeScrim;
+        final ScrollView card = activeCard;
         if (scrim == null) return;
         activeScrim = null;
+        activeCard = null;
         applyBackdropBlur(false);
         host.onPopupVisibilityChanged(false);
         host.hideSoftKeyboard();
         final Runnable remove = () -> {
+            if (card != null) card.setLayerType(View.LAYER_TYPE_NONE, null);
             ViewGroup p = (ViewGroup) scrim.getParent();
             if (p != null) p.removeView(scrim);
         };
         if (animate) {
-            scrim.animate().alpha(0f).setDuration(120).withEndAction(remove).start();
+            if (card != null) {
+                card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                card.animate().alpha(0f).scaleX(0.91f).scaleY(0.91f).translationX(-dp(10))
+                        .setDuration(145)
+                        .setInterpolator(new PathInterpolator(0.4f, 0f, 1f, 1f))
+                        .start();
+            }
+            scrim.animate().alpha(0f).setDuration(145).withEndAction(remove).start();
         } else {
             scrim.animate().cancel();
+            if (card != null) card.animate().cancel();
             remove.run();
         }
     }
@@ -223,13 +238,7 @@ final class PopupCardController {
                 showFullTools ? theme.accent : theme.textSecondary, null);
         moreToggleBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            boolean nextVis = toolsPanel.getVisibility() != View.VISIBLE;
-            toolsPanel.setVisibility(nextVis ? View.VISIBLE : View.GONE);
-            View g = moreToggleBtn.getChildAt(0);
-            if (g instanceof VectorGlyphView) {
-                ((VectorGlyphView) g).setColor(nextVis ? theme.accent : theme.textSecondary);
-            }
-            if (relayoutCard[0] != null) relayoutCard[0].run();
+            toggleToolsPanelAnimated(toolsPanel, moreToggleBtn.getChildAt(0), relayoutCard[0], theme);
         });
         hdr.addView(moreToggleBtn);
         content.addView(hdr);
@@ -382,13 +391,7 @@ final class PopupCardController {
                 showEditTools ? theme.accent : theme.textSecondary, null);
         moreBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            boolean nextVis = folderTools.getVisibility() != View.VISIBLE;
-            folderTools.setVisibility(nextVis ? View.VISIBLE : View.GONE);
-            View g = moreBtn.getChildAt(0);
-            if (g instanceof VectorGlyphView) {
-                ((VectorGlyphView) g).setColor(nextVis ? theme.accent : theme.textSecondary);
-            }
-            if (relayoutCard[0] != null) relayoutCard[0].run();
+            toggleToolsPanelAnimated(folderTools, moreBtn.getChildAt(0), relayoutCard[0], theme);
         });
         hdr.addView(moreBtn);
         content.addView(hdr);
@@ -724,12 +727,13 @@ final class PopupCardController {
             replyIn.setHintTextColor((theme.textSecondary & 0x00FFFFFF) | 0x88000000);
             replyIn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f);
             replyIn.setSingleLine(true);
+            replyIn.setImeOptions(EditorInfo.IME_ACTION_SEND);
             replyIn.setBackground(null);
             replyIn.setPadding(0, dp(4), dp(6), dp(4));
             replyRow.addView(replyIn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             TextView send = makeText("发送", 12.5f, theme.accent, true);
             send.setPadding(dp(8), dp(4), dp(6), dp(4));
-            send.setOnClickListener(v -> {
+            final Runnable sendAction = () -> {
                 String msg = replyIn.getText().toString().trim();
                 if (msg.isEmpty()) return;
                 if (NotificationHubService.sendQuickReply(act, n, msg)) {
@@ -738,7 +742,17 @@ final class PopupCardController {
                 } else {
                     Toast.makeText(act, "回复失败，请进入应用回复", Toast.LENGTH_SHORT).show();
                 }
+            };
+            replyIn.setOnEditorActionListener((v, actionId, event) -> {
+                boolean submit = actionId == EditorInfo.IME_ACTION_SEND
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN);
+                if (submit) {
+                    sendAction.run();
+                    return true;
+                }
+                return false;
             });
+            send.setOnClickListener(v -> sendAction.run());
             replyRow.addView(send);
             row.addView(replyRow);
         }
@@ -931,18 +945,50 @@ final class PopupCardController {
         root.addView(scrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         activeScrim = scrim;
+        activeCard = card;
         applyBackdropBlur(true);
         host.onPopupVisibilityChanged(true);
 
         card.setPivotX(0f);
         card.setPivotY(Math.max(0f, Math.min(curMetrics[1], anchorTop + anchorH * 0.5f - curMetrics[0])));
-        card.setScaleX(0.92f);
-        card.setScaleY(0.92f);
-        card.setTranslationX(-dp(10));
+        card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        card.setScaleX(0.88f);
+        card.setScaleY(0.88f);
+        card.setTranslationX(-dp(14));
         card.setAlpha(0f);
         scrim.setAlpha(0f);
-        scrim.animate().alpha(1f).setDuration(145).start();
-        card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(180)
-                .setInterpolator(new DecelerateInterpolator(1.6f)).start();
+        scrim.animate().alpha(1f).setDuration(165).start();
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(210)
+                .setInterpolator(new PathInterpolator(0.20f, 0.95f, 0.28f, 1.0f))
+                .withEndAction(() -> card.setLayerType(View.LAYER_TYPE_NONE, null))
+                .start();
+    }
+
+    private void toggleToolsPanelAnimated(final View panel, final View glyphIcon, final Runnable relayout, AuroraTheme theme) {
+        final boolean nextVis = panel.getVisibility() != View.VISIBLE;
+        if (glyphIcon instanceof VectorGlyphView) {
+            ((VectorGlyphView) glyphIcon).setColor(nextVis ? theme.accent : theme.textSecondary);
+        }
+        panel.animate().cancel();
+        if (nextVis) {
+            panel.setVisibility(View.VISIBLE);
+            panel.setAlpha(0f);
+            panel.setTranslationY(-dp(6));
+            if (relayout != null) relayout.run();
+            panel.animate().alpha(1f).translationY(0f)
+                    .setDuration(165)
+                    .setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                    .start();
+        } else {
+            panel.animate().alpha(0f).translationY(-dp(4))
+                    .setDuration(120)
+                    .withEndAction(() -> {
+                        panel.setVisibility(View.GONE);
+                        panel.setAlpha(1f);
+                        panel.setTranslationY(0f);
+                        if (relayout != null) relayout.run();
+                    })
+                    .start();
+        }
     }
 }

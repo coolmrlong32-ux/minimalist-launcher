@@ -18,6 +18,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
@@ -57,6 +58,7 @@ final class NiagaraHeaderView extends LinearLayout {
         void onNoteClick();
         void onMediaClick();
         void onMediaTransport(int which);
+        void onMediaDismiss();
         void onLongPress();
     }
 
@@ -258,6 +260,50 @@ final class NiagaraHeaderView extends LinearLayout {
         if (cb != null) {
             mediaBar.setOnClickListener(v -> cb.onMediaClick());
             mediaBar.setOnLongClickListener(v -> { cb.onLongPress(); return true; });
+            final int touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+            final float[] mDown = new float[2];
+            final boolean[] mSwiping = new boolean[1];
+            mediaBar.setOnTouchListener((v, ev) -> {
+                int act = ev.getActionMasked();
+                if (act == MotionEvent.ACTION_DOWN) {
+                    mDown[0] = ev.getRawX();
+                    mDown[1] = ev.getRawY();
+                    mSwiping[0] = false;
+                    return false;
+                }
+                float dx = ev.getRawX() - mDown[0];
+                float dy = ev.getRawY() - mDown[1];
+                if (act == MotionEvent.ACTION_MOVE) {
+                    if (!mSwiping[0] && -dx > touchSlop && -dx > Math.abs(dy) * 1.8f) {
+                        mSwiping[0] = true;
+                        if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    if (mSwiping[0]) {
+                        float tx = Math.min(0f, dx);
+                        v.setTranslationX(tx);
+                        v.setAlpha(Math.max(0.25f, 1f + tx / dp(180)));
+                        return true;
+                    }
+                    return false;
+                }
+                if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    if (mSwiping[0]) {
+                        mSwiping[0] = false;
+                        if (act == MotionEvent.ACTION_UP && dx < -dp(56)) {
+                            v.animate().translationX(-dp(160)).alpha(0f).setDuration(140)
+                                    .withEndAction(() -> {
+                                        v.setTranslationX(0f);
+                                        v.setAlpha(1f);
+                                        cb.onMediaDismiss();
+                                    }).start();
+                        } else {
+                            v.animate().translationX(0f).alpha(1f).setDuration(160).start();
+                        }
+                        return true;
+                    }
+                }
+                return false;
+            });
         }
         LayoutParams mbLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mbLp.topMargin = dp(4);
@@ -431,7 +477,12 @@ final class NiagaraHeaderView extends LinearLayout {
         } else {
             mediaProgressFill.setScaleX(0f);
         }
-        mediaBar.setVisibility(View.VISIBLE);
+        if (mediaBar.getVisibility() != View.VISIBLE) {
+            mediaBar.setAlpha(0f);
+            mediaBar.setTranslationY(dp(6));
+            mediaBar.setVisibility(View.VISIBLE);
+            mediaBar.animate().alpha(1f).translationY(0f).setDuration(180).start();
+        }
     }
 
     /** 随搜索过渡进度 0→1 平滑上移淡出，不抢先设 GONE，让动画完整呈现。 */
