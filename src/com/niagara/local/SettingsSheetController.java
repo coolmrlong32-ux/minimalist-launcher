@@ -76,6 +76,7 @@ final class SettingsSheetController {
         void showIconShapePicker();
         void showIconPackPicker();
         void onShowIconsChanged(boolean on);
+        void onIconSizeScaleChanged(float scale);
         void showFontPicker();
         void onTextScaleChanged(float scale);
         void onUse24HChanged(boolean use24h);
@@ -85,12 +86,14 @@ final class SettingsSheetController {
         void onFavCardsChanged(boolean on);
         void onOneHandGravityChanged(boolean on);
         void onSurfaceUnreadHomeChanged(boolean on);
+        void onContextSuggestionsChanged(boolean on);
         void onShowMediaChanged(boolean on);
         void onShowAgendaChanged(boolean on);
         void openWidgetManager();
         void onWidgetFramelessChanged(boolean frameless);
         void showDensityPicker();
         void onPullDownSearchChanged(boolean on);
+        void onSearchAutoLaunchChanged(boolean on);
         void onWaveIdleDotsChanged(boolean dots);
         void onWaveAdaptiveAlphaChanged(boolean adaptive);
         void showSearchEnginePicker();
@@ -104,6 +107,7 @@ final class SettingsSheetController {
         void onBiometricHideChanged(boolean on);
         void openStickyNoteEditor();
         void openCreateFolder();
+        void openWebShortcutsManager();
         void openHiddenApps();
         void exportBackup();
         void importBackup();
@@ -168,7 +172,7 @@ final class SettingsSheetController {
 
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        String verName = "2.9.1";
+        String verName = "3.0.0";
         try {
             String vn = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             if (vn != null && !vn.isEmpty()) verName = vn;
@@ -366,7 +370,7 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gAppearance);
-        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_SHAPES, "图标造型", "超椭圆、液态玻璃与 Niagara Dots 圆点",
+        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_SHAPES, "图标造型", "超椭圆、液态玻璃、真莫奈与 Anycons 极简符号",
                 host.getCurrentIconShapeName(), () -> {
             dlg.dismiss();
             host.showIconShapePicker();
@@ -415,6 +419,16 @@ final class SettingsSheetController {
         addDivider(ctx, theme, dp, moreAppearanceBox);
         addSwitchRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_EYE_OFF, "显示应用图标", "关闭则切换为极简纯文字模式",
                 prefs.getBoolean("show_icons", true), host::onShowIconsChanged);
+
+        addDivider(ctx, theme, dp, moreAppearanceBox);
+        float curIconScale = Math.max(0.80f, Math.min(1.25f, prefs.getFloat(IconRenderer.K_ICON_SIZE_SCALE, 1.0f)));
+        int iconScaleStep = Math.max(0, Math.min(9, Math.round((curIconScale - 0.80f) / 0.05f)));
+        addSliderRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_SHAPES, "图标视觉大小",
+                String.format(Locale.ROOT, "%.0f%%", curIconScale * 100f), 9, iconScaleStep, val -> {
+            float ns = 0.80f + val * 0.05f;
+            host.onIconSizeScaleChanged(ns);
+            return String.format(Locale.ROOT, "%.0f%%", ns * 100f);
+        });
 
         addDivider(ctx, theme, dp, moreAppearanceBox);
         float curScale = prefs.getFloat("text_scale", 1.0f);
@@ -480,6 +494,10 @@ final class SettingsSheetController {
                 prefs.getBoolean("surface_unread_home_v1", true), host::onSurfaceUnreadHomeChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
+        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_MUSIC, "情景智能应用推荐", "连接有线或蓝牙耳机时自动推荐最常使用的音乐/播客",
+                prefs.getBoolean(ContextSuggestionEngine.K_CONTEXT_SUGGESTIONS, true), host::onContextSuggestionsChanged);
+
+        addDivider(ctx, theme, dp, moreHomeBox);
         addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_CARD, "常用应用毛玻璃底衬", "为首页常用应用行添加柔光卡片背景",
                 prefs.getBoolean("fav_cards_v2", false), host::onFavCardsChanged);
 
@@ -520,6 +538,10 @@ final class SettingsSheetController {
 
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "首页下拉呼出极速搜索", "关闭则首页下拉直接展开系统通知栏",
                 prefs.getBoolean("pull_down_search_v1", true), host::onPullDownSearchChanged);
+
+        addDivider(ctx, theme, dp, gGesture);
+        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SEARCH, "唯一命中应用自动打开", "搜索仅剩 1 个匹配应用时停顿 380ms 自动启动（默认关闭）",
+                prefs.getBoolean(SearchController.K_SEARCH_AUTO_LAUNCH, false), host::onSearchAutoLaunchChanged);
 
         addDivider(ctx, theme, dp, gGesture);
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SPARK, "字母导轨静默圆点模式", "静止显示极简圆点，触碰展开流体字母",
@@ -599,6 +621,12 @@ final class SettingsSheetController {
         addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_FOLDER, "新建胶囊文件夹", "将同类应用归纳到弹出式胶囊", "", () -> {
             dlg.dismiss();
             host.openCreateFolder();
+        });
+
+        addDivider(ctx, theme, dp, gTools);
+        addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_GLOBE, "添加网页快捷方式", "将任意网址作为应用固定到桌面或常用列表", "", () -> {
+            dlg.dismiss();
+            host.openWebShortcutsManager();
         });
 
         addDivider(ctx, theme, dp, gTools);

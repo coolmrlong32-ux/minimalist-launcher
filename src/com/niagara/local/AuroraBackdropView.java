@@ -357,6 +357,15 @@ final class AuroraBackdropView extends View {
     static boolean isWallpaperBright(Context ctx) {
         Boolean b = cachedBright;
         if (b != null) return b;
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                WallpaperManager wm = WallpaperManager.getInstance(ctx);
+                android.app.WallpaperColors wc = wm != null ? wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM) : null;
+                if (wc != null) {
+                    return (wc.getColorHints() & android.app.WallpaperColors.HINT_SUPPORTS_DARK_TEXT) != 0;
+                }
+            } catch (Throwable ignored) {}
+        }
         return ctx.getSharedPreferences("niagara_local", Context.MODE_PRIVATE).getBoolean("wall_bright", true);
     }
 

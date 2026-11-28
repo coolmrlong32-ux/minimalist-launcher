@@ -1,7 +1,10 @@
 package com.niagara.local;
 
+import android.app.WallpaperColors;
+import android.app.WallpaperManager;
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 
@@ -209,6 +212,21 @@ final class AuroraTheme {
 
         if (base.useSystemWallpaper) {
             boolean wallBright = AuroraBackdropView.isWallpaperBright(ctx) && !sysNight;
+            WallpaperColors wc = null;
+            if (Build.VERSION.SDK_INT >= 27) {
+                try {
+                    WallpaperManager wm = WallpaperManager.getInstance(ctx);
+                    if (wm != null) wc = wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM);
+                } catch (Throwable ignored) {}
+            }
+            if (wc != null && Build.VERSION.SDK_INT >= 31 && !sysNight) {
+                try {
+                    if ((wc.getColorHints() & WallpaperColors.HINT_SUPPORTS_DARK_TEXT) != 0) {
+                        wallBright = true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+
             int accent = wallBright ? 0xFF4338CA : 0xFF7DD3FC;
             int bubble = wallBright ? 0xFF3730A3 : 0xFF3B5998;
             if (Build.VERSION.SDK_INT >= 31) {
@@ -217,6 +235,20 @@ final class AuroraTheme {
                             wallBright ? android.R.color.system_accent1_700 : android.R.color.system_accent1_200, null);
                     bubble = ctx.getResources().getColor(
                             wallBright ? android.R.color.system_accent1_800 : android.R.color.system_accent1_600, null);
+                } catch (Throwable ignored) {}
+            }
+            if (wc != null && Build.VERSION.SDK_INT >= 27) {
+                try {
+                    int wcPrimary = wc.getPrimaryColor().toArgb();
+                    int tuned = tuneContrastAccent(wcPrimary, wallBright);
+                    if (Build.VERSION.SDK_INT < 31) {
+                        accent = tuned;
+                        bubble = blendColors(tuned, wallBright ? 0xFF0F172A : 0xFF1E293B, 0.25f);
+                    } else if (wc.getSecondaryColor() != null) {
+                        int secTuned = tuneContrastAccent(wc.getSecondaryColor().toArgb(), wallBright);
+                        accent = blendColors(accent, tuned, 0.35f);
+                        bubble = blendColors(bubble, secTuned, 0.30f);
+                    }
                 } catch (Throwable ignored) {}
             }
             AuroraTheme t = new AuroraTheme(
@@ -240,6 +272,26 @@ final class AuroraTheme {
 
         base.presetIdx = idx;
         return base;
+    }
+
+    static int tuneContrastAccent(int rawColor, boolean lightBg) {
+        float[] hsv = new float[3];
+        Color.colorToHSV(rawColor, hsv);
+        hsv[1] = Math.max(0.45f, Math.min(0.92f, hsv[1]));
+        hsv[2] = lightBg ? Math.min(0.62f, Math.max(0.28f, hsv[2])) : Math.max(0.76f, Math.min(0.98f, hsv[2]));
+        return Color.HSVToColor(0xFF, hsv);
+    }
+
+    static String getWallpaperColorSignature(WallpaperColors colors) {
+        if (colors == null || Build.VERSION.SDK_INT < 27) return "";
+        try {
+            int p = colors.getPrimaryColor().toArgb();
+            int s = colors.getSecondaryColor() != null ? colors.getSecondaryColor().toArgb() : 0;
+            int hints = Build.VERSION.SDK_INT >= 31 ? colors.getColorHints() : 0;
+            return p + ":" + s + ":" + hints;
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     GradientDrawable glassCard(float density, float radiusDp) {
