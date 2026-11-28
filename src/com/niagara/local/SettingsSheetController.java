@@ -112,6 +112,15 @@ final class SettingsSheetController {
         void openAppDetailsSettings();
         void openAccessibilitySettings();
         void openNotificationListenerSettings();
+        void onHideStatusBarChanged(boolean hide);
+        String getWeatherCitySummary();
+        void openWeatherCityPicker();
+        void onNotifSummaryChanged(boolean enabled);
+        void openNotifPrivacyAppsPicker();
+        void openNotifSummaryHoursPicker();
+        void onUsageBreakerChanged(boolean enabled);
+        String getUsageBreakerSummary();
+        void openUsageBreakerConfig();
     }
 
     static Dialog show(final Host host) {
@@ -371,7 +380,7 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gAppearance);
-        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_CLOCK, "时钟排版风格", "经典纤巧 / 现代圆润 / 极简居中",
+        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_CLOCK, "时钟排版风格", "经典 / 粗体 / 居中 / 指针表盘 / 无时钟",
                 host.getCurrentClockStyleName(), () -> {
             dlg.dismiss();
             host.showClockStylePicker();
@@ -487,8 +496,19 @@ final class SettingsSheetController {
                 prefs.getBoolean("show_media", true), host::onShowMediaChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_CLOCK, "顶部一览近期日程", "在首页状态栏下方展示即将开始的日历事件",
+        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_CLOCK, "顶部一览近期日程", "在首页状态栏下方展示未来 7 日即将开始的日历事件",
                 prefs.getBoolean("show_agenda", false), host::onShowAgendaChanged);
+
+        addDivider(ctx, theme, dp, moreHomeBox);
+        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_EYE_OFF, "隐藏首页系统状态栏（去双时钟）", "仅在首页隐藏系统顶栏避免双时钟冲突，滑入全部应用/搜索自动恢复",
+                prefs.getBoolean("hide_status_bar_v1", false), host::onHideStatusBarChanged);
+
+        addDivider(ctx, theme, dp, moreHomeBox);
+        addActionRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_SUN, "手动选择天气城市", "免定位权限直接搜索并绑定实时预报城市",
+                host.getWeatherCitySummary(), () -> {
+            dlg.dismiss();
+            host.openWeatherCityPicker();
+        });
 
         addExpandToggleRow(ctx, tf, host, theme, dp, gHome, "更多排版细节", moreHomeBox);
         gHome.addView(moreHomeBox);
@@ -546,6 +566,24 @@ final class SettingsSheetController {
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_BELL, "首页内嵌未读通知", "在对应常用应用名称下方显示最新消息摘要",
                 prefs.getBoolean("inline_notif", true), host::onInlineNotifChanged);
 
+        addDivider(ctx, theme, dp, gGesture);
+        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_BELL, "通知摘要批量收纳", "按需过滤低优先级非即时通知到首页摘要胶囊（默认关闭）",
+                prefs.getBoolean(NotificationSummaryManager.K_SUMMARY_ENABLED, false), host::onNotifSummaryChanged);
+
+        addDivider(ctx, theme, dp, gGesture);
+        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SHIELD, "隐私通知脱敏应用", "仅显示未读提醒与数量，隐藏发件人及正文",
+                "", () -> {
+            dlg.dismiss();
+            host.openNotifPrivacyAppsPicker();
+        });
+
+        addDivider(ctx, theme, dp, gGesture);
+        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_CLOCK, "摘要投递时段", "设置通知摘要重点提醒的每日整点时段",
+                "", () -> {
+            dlg.dismiss();
+            host.openNotifSummaryHoursPicker();
+        });
+
         content.addView(gGesture);
 
         // ==================== 分组 4：工具、隐私与数据 ====================
@@ -568,6 +606,17 @@ final class SettingsSheetController {
                 host.getHiddenCount() + " 个", () -> {
             dlg.dismiss();
             host.openHiddenApps();
+        });
+
+        addDivider(ctx, theme, dp, gTools);
+        addSwitchRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_CLOCK, "防沉迷使用提醒 (Usage Breaker)", "连续使用特定应用超时后温和提示休息（默认关闭，需无障碍服务）",
+                prefs.getBoolean(GestureLockService.K_USAGE_BREAKER_ENABLED, false), host::onUsageBreakerChanged);
+
+        addDivider(ctx, theme, dp, gTools);
+        addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_CLOCK, "防沉迷时长与目标应用", "设置提醒阈值及需要守护的应用",
+                host.getUsageBreakerSummary(), () -> {
+            dlg.dismiss();
+            host.openUsageBreakerConfig();
         });
 
         addDivider(ctx, theme, dp, gTools);

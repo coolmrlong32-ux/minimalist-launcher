@@ -239,7 +239,41 @@ public class NotificationHubService extends NotificationListenerService {
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         if (shouldIgnoreOngoingNoise(sbn)) return;
+        if (tryBatchNotification(sbn)) return;
         scheduleDebouncedRebuild();
+    }
+
+    private boolean tryBatchNotification(StatusBarNotification sbn) {
+        if (sbn == null) return false;
+        if (!NotificationSummaryManager.isEnabled(this)) return false;
+        Notification n = sbn.getNotification();
+        if (n == null) return false;
+        if ((n.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0
+                || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
+            return false;
+        }
+        Bundle ex = n.extras;
+        if (ex != null && ex.containsKey(Notification.EXTRA_MEDIA_SESSION)) return false;
+        String[] tt = new String[2];
+        extractRichTitleAndText(n, ex, tt);
+        if (isWeatherNotification(sbn.getPackageName(), tt[0], tt[1])) return false;
+        if (tt[0].isEmpty() && tt[1].isEmpty()) return false;
+        Set<String> whitelist = NotificationSummaryManager.getEffectiveWhitelist(this);
+        if (!NotificationSummaryManager.shouldBatch(true, sbn.isClearable(), sbn.isOngoing(),
+                n.category, sbn.getPackageName(), whitelist)) {
+            return false;
+        }
+        long when = n.when > 0 ? n.when : sbn.getPostTime();
+        NotificationSummaryManager.recordBatched(this, sbn.getPackageName(), tt[0], tt[1], when);
+        try {
+            cancelNotification(sbn.getKey());
+        } catch (Throwable ignored) {}
+        notifyLauncher();
+        return true;
+    }
+
+    static boolean isPackagePrivate(Context ctx, String pkg) {
+        return NotificationSummaryManager.isPackagePrivate(ctx, pkg);
     }
 
     @Override

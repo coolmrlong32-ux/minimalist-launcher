@@ -868,7 +868,10 @@ final class PopupCardController {
         NotificationHubService.NotifItem notif = host.isInlineNotifEnabled()
                 ? NotificationHubService.getLatestForApp(pkg, a.user) : null;
         if (notif != null) {
-            String preview = (notif.title.isEmpty() ? "" : notif.title + "：") + notif.text;
+            boolean isPrivate = NotificationHubService.isPackagePrivate(act, pkg);
+            String preview = isPrivate
+                    ? NotificationSummaryManager.maskIfPrivate(pkg, java.util.Collections.singleton(pkg), notif.title, notif.text, 1)
+                    : ((notif.title.isEmpty() ? "" : notif.title + "：") + notif.text);
             TextView subTv = makeText(preview, 11.3f, theme.textSecondary, false);
             subTv.setSingleLine(true);
             subTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -896,6 +899,8 @@ final class PopupCardController {
     private View buildPopupNotifRow(final NotificationHubService.NotifItem n, final MainActivity.AppEntry ownerApp) {
         final Activity act = host.getActivity();
         final AuroraTheme theme = host.getThemeObj();
+        final String ownerPkg = (ownerApp != null && ownerApp.component != null) ? ownerApp.component.getPackageName() : n.pkg;
+        final boolean isPrivate = NotificationHubService.isPackagePrivate(act, ownerPkg);
         final LinearLayout row = new LinearLayout(act);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setBackground(theme.subtleGhostPill(host.getDp(), 14));
@@ -906,17 +911,24 @@ final class PopupCardController {
         top.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout col = new LinearLayout(act);
         col.setOrientation(LinearLayout.VERTICAL);
-        if (n.title != null && !n.title.isEmpty()) {
-            TextView t = makeText(n.title, 12.8f, theme.textPrimary, true);
-            t.setSingleLine(true);
-            t.setEllipsize(TextUtils.TruncateAt.END);
+        if (isPrivate) {
+            TextView t = makeText("隐私通知内容已脱敏", 12.6f, theme.textPrimary, true);
             col.addView(t);
-        }
-        if (n.text != null && !n.text.isEmpty()) {
-            TextView t = makeText(n.text, 12.2f, theme.textPrimary, false);
-            t.setMaxLines(2);
-            t.setEllipsize(TextUtils.TruncateAt.END);
-            col.addView(t);
+            TextView b = makeText("轻点进入应用查看详情", 11.6f, theme.textSecondary, false);
+            col.addView(b);
+        } else {
+            if (n.title != null && !n.title.isEmpty()) {
+                TextView t = makeText(n.title, 12.8f, theme.textPrimary, true);
+                t.setSingleLine(true);
+                t.setEllipsize(TextUtils.TruncateAt.END);
+                col.addView(t);
+            }
+            if (n.text != null && !n.text.isEmpty()) {
+                TextView t = makeText(n.text, 12.2f, theme.textPrimary, false);
+                t.setMaxLines(2);
+                t.setEllipsize(TextUtils.TruncateAt.END);
+                col.addView(t);
+            }
         }
         col.addView(makeText(NotificationHubService.formatRelativeTime(n.postTime), 10.6f, theme.textSecondary, false));
         top.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -928,7 +940,7 @@ final class PopupCardController {
         }
         row.addView(top);
 
-        if (n.plainActions != null && !n.plainActions.isEmpty()) {
+        if (!isPrivate && n.plainActions != null && !n.plainActions.isEmpty()) {
             LinearLayout caps = new LinearLayout(act);
             caps.setOrientation(LinearLayout.HORIZONTAL);
             caps.setPadding(0, dp(6), 0, 0);
@@ -951,7 +963,7 @@ final class PopupCardController {
             row.addView(caps);
         }
 
-        if (NotificationHubService.getQuickReplyAction(n) != null) {
+        if (!isPrivate && NotificationHubService.getQuickReplyAction(n) != null) {
             LinearLayout replyRow = new LinearLayout(act);
             replyRow.setOrientation(LinearLayout.HORIZONTAL);
             replyRow.setGravity(Gravity.CENTER_VERTICAL);

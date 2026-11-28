@@ -271,6 +271,7 @@ public class MainActivity extends Activity {
     private static final String K_COIN_TAP_TARGET = "coin_tap_target_v1";
     private static final String K_COIN_UP_ACTION = "coin_up_action_v1";
     private static final String K_COIN_UP_TARGET = "coin_up_target_v1";
+    private static final String K_HIDE_STATUS_BAR = "hide_status_bar_v1";
     private static final String K_SEARCH_ENGINE = "search_engine_v1";
 
     private static final int COIN_ACT_RECENTS = 0;
@@ -290,6 +291,7 @@ public class MainActivity extends Activity {
     private static final int REQ_CAL_PERM = 204;
     private static final int REQ_CRED_UNLOCK = 205;
     private static final int REQ_WEATHER_LOC = 206;
+    private static final int REQ_NOTIF_PERM = 207;
 
     private static final String[] ICON_SHAPES = {
             "超椭圆 · iOS / ColorOS 丝滑",
@@ -420,6 +422,8 @@ public class MainActivity extends Activity {
     private boolean torchActive = false;
 
     private GestureDetector gestureDetector;
+    private GlanceDetailPopup glancePopup;
+    private final List<GlanceDetailPopup.CalendarEventItem> upcomingCalendarEvents = new ArrayList<>();
     private Dialog currentSheetDialog;
     private AppEntry virtualSettingsApp;
 
@@ -445,9 +449,14 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver dateChangeReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            final String action = intent != null ? intent.getAction() : "";
             uiHandler.post(() -> {
-                refreshHeroStatusWidgets();
-                refreshCalendarAgenda();
+                if (Intent.ACTION_TIME_TICK.equals(action)) {
+                    if (niagaraHeaderView != null) niagaraHeaderView.tickAnalogClock();
+                } else {
+                    refreshHeroStatusWidgets();
+                    refreshCalendarAgenda();
+                }
             });
         }
     };
@@ -474,9 +483,13 @@ public class MainActivity extends Activity {
         syncCachedDisplayPrefs();
         virtualSettingsApp = createSettingsAppEntry();
         popupController = createPopupController();
+        glancePopup = createGlancePopup();
         setContentView(buildNiagaraWorkspace());
+        applyImmersiveStatusBar();
         refreshHeroStatusWidgets();
         refreshHomeWidgets();
+        refreshNotifSummaryPill();
+        refreshCalendarAgenda();
 
         readDiskAppCache();
         loadInstalledAppsAsync();
@@ -504,6 +517,7 @@ public class MainActivity extends Activity {
             filter.addAction(Intent.ACTION_DATE_CHANGED);
             filter.addAction(Intent.ACTION_TIME_CHANGED);
             filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+            filter.addAction(Intent.ACTION_TIME_TICK);
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(dateChangeReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
             } else {
@@ -525,6 +539,7 @@ public class MainActivity extends Activity {
             streamAdapter.notifyDataSetChanged();
         }
         refreshWeatherPill();
+        refreshNotifSummaryPill();
         if (isResumed) bindActiveMediaSession();
     };
 
@@ -553,7 +568,35 @@ public class MainActivity extends Activity {
         hasWindowFocusNow = hasFocus;
         if (hasFocus) {
             resetLockFlags();
+            applyImmersiveStatusBar();
         }
+    }
+
+    private void applyImmersiveStatusBar() {
+        try {
+            boolean hideHomeBar = prefs != null && prefs.getBoolean(K_HIDE_STATUS_BAR, false)
+                    && !inAllAppsMode && !searchActive;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController ctrl = getWindow().getInsetsController();
+                if (ctrl != null) {
+                    if (hideHomeBar) {
+                        ctrl.hide(WindowInsets.Type.statusBars());
+                        ctrl.setSystemBarsBehavior(
+                                android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    } else {
+                        ctrl.show(WindowInsets.Type.statusBars());
+                    }
+                }
+            } else {
+                int flags = getWindow().getDecorView().getSystemUiVisibility();
+                if (hideHomeBar) {
+                    flags |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                } else {
+                    flags &= ~(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                }
+                getWindow().getDecorView().setSystemUiVisibility(flags);
+            }
+        } catch (Throwable ignored) {}
     }
 
     void resetLockFlags() {
@@ -586,7 +629,8 @@ public class MainActivity extends Activity {
                 uiHandler.post(() -> {
                     if (!isResumed) return;
                     applyHeroStatusMetrics(dm);
-                    if (WeatherSyncEngine.hasLocationPermission(MainActivity.this)) {
+                    if (WeatherSyncEngine.hasManualCity(MainActivity.this)
+                            || WeatherSyncEngine.hasLocationPermission(MainActivity.this)) {
                         WeatherSyncEngine.fetchWeatherAsync(MainActivity.this, false, s -> refreshWeatherPill());
                     }
                     refreshCalendarAgenda();
@@ -635,6 +679,7 @@ public class MainActivity extends Activity {
         super.onPause();
         isResumed = false;
         if (popupController != null) popupController.dismiss(false);
+        if (glancePopup != null) glancePopup.dismiss(false);
         uiHandler.removeCallbacks(resumeRefreshTask);
         if (backdropView != null) backdropView.setScreenVisible(false);
         uiHandler.removeCallbacks(mediaProgressTicker);
@@ -699,6 +744,7 @@ public class MainActivity extends Activity {
         }
         cachedFavCardNormal = theme.favRowSurface(dpUnit, false);
         cachedFavCardNotif = theme.favRowSurface(dpUnit, true);
+        applyImmersiveStatusBar();
     }
 
     private void syncCachedDisplayPrefs() {
@@ -757,12 +803,13 @@ public class MainActivity extends Activity {
                     }
                     @Override public void onDateClick() {
                         if (searchActive || inAllAppsMode) returnToHomeFavorites();
-                        else openSystemCalendarApp();
+                        else openCalendarGlancePopup();
                     }
                     @Override public void onWeatherClick() { handleWeatherBarClick(); }
                     @Override public void onDeviceStatusClick() { showDeviceStatusDialog(); }
-                    @Override public void onAgendaClick() { openActiveCalendarEvent(); }
+                    @Override public void onAgendaClick() { openCalendarGlancePopup(); }
                     @Override public void onNoteClick() { promptEditStickyNote(); }
+                    @Override public void onNotifSummaryClick() { openNotifSummaryGlancePopup(); }
                     @Override public void onMediaClick() { launchMediaPlayerApp(); }
                     @Override public void onMediaTransport(int which) { triggerMediaTransport(which); }
                     @Override public void onMediaDismiss() {
@@ -1340,6 +1387,7 @@ public class MainActivity extends Activity {
             highlightedGroup = 0;
             updateWaveBarVerticalMargins(allApps);
             updateFirstPageExtrasVisibility();
+            applyImmersiveStatusBar();
             rebuildStreamRows();
             stopListFlingAndResetTop();
             animateStreamListTransition(allApps);
@@ -1977,6 +2025,7 @@ public class MainActivity extends Activity {
             searchBarCard.bringToFront();
             updateSearchPasteVisibility();
             updateFirstPageExtrasVisibility();
+            applyImmersiveStatusBar();
             rebuildStreamRows();
             if (streamListView != null && streamListView.getCount() > 0) {
                 streamListView.setSelection(streamListView.getCount() - 1);
@@ -1996,6 +2045,7 @@ public class MainActivity extends Activity {
         hideSoftKeyboard();
         searchInput.setText("");
         updateFirstPageExtrasVisibility();
+        applyImmersiveStatusBar();
         rebuildStreamRows();
         stopListFlingAndResetTop();
         animateStreamListTransition();
@@ -2013,6 +2063,7 @@ public class MainActivity extends Activity {
 
     private void returnToHomeFavorites() {
         if (popupController != null) popupController.dismiss(false);
+        if (glancePopup != null) glancePopup.dismiss(false);
         if (currentSheetDialog != null && currentSheetDialog.isShowing()) currentSheetDialog.dismiss();
         cooldownWaveBars();
         boolean needRebuild = searchActive || inAllAppsMode;
@@ -2027,6 +2078,7 @@ public class MainActivity extends Activity {
         inAllAppsMode = false;
         updateWaveBarVerticalMargins(false);
         updateFirstPageExtrasVisibility();
+        applyImmersiveStatusBar();
         if (needRebuild) {
             rebuildStreamRows();
             animateStreamListTransition(false);
@@ -2044,6 +2096,111 @@ public class MainActivity extends Activity {
         }
         refreshWeatherPill();
         refreshStickyNotePill();
+        refreshNotifSummaryPill();
+    }
+
+    private GlanceDetailPopup createGlancePopup() {
+        return new GlanceDetailPopup(new GlanceDetailPopup.Host() {
+            @Override public Activity getActivity() { return MainActivity.this; }
+            @Override public FrameLayout getWorkspaceRoot() { return workspaceRoot; }
+            @Override public View[] getBlurTargets() { return new View[]{workspaceMainColumn, backdropView, coinButton}; }
+            @Override public AuroraTheme getThemeObj() { return theme; }
+            @Override public Typeface getTypeface() { return typeface; }
+            @Override public float getDp() { return dpUnit; }
+            @Override public float sp(float size) { return MainActivity.this.sp(size); }
+            @Override public int getTopInsetPx() { return currentTopInsetPx; }
+            @Override public int getNavBottomPx() { return currentNavBottomPx; }
+            @Override public void onGlancePopupVisibilityChanged(boolean visible) {
+                for (NiagaraWaveView wb : new NiagaraWaveView[]{rightWaveBar, leftGhostWaveBar}) {
+                    if (wb == null) continue;
+                    wb.animate().cancel();
+                    wb.animate().alpha(visible ? 0f : 1f).setDuration(140).start();
+                    wb.setEnabled(!visible);
+                }
+            }
+            @Override public void openCityPicker() { showWeatherCityPickerDialog(); }
+            @Override public void refreshWeatherNow(Runnable onDone) {
+                WeatherSyncEngine.fetchWeatherAsync(MainActivity.this, true, s -> {
+                    refreshWeatherPill();
+                    if (onDone != null) onDone.run();
+                });
+            }
+            @Override public void requestWeatherLocationPerm() {
+                requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_WEATHER_LOC);
+            }
+            @Override public void openSystemWeather() { openSystemWeatherApp(); }
+            @Override public void openCreateCalendarEvent() {
+                Intent ins = new Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI);
+                ins.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startIntentSafely(ins);
+            }
+            @Override public void openSystemCalendar() { openSystemCalendarApp(); }
+            @Override public void openCalendarEvent(GlanceDetailPopup.CalendarEventItem ev) {
+                if (ev == null || ev.id < 0) {
+                    openSystemCalendarApp();
+                    return;
+                }
+                Intent i = new Intent(Intent.ACTION_VIEW,
+                        ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, ev.id))
+                        .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, ev.startMs)
+                        .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, ev.endMs);
+                startIntentSafely(i);
+            }
+            @Override public void requestCalendarPerm() {
+                requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, REQ_CAL_PERM);
+            }
+            @Override public boolean hasCalendarPermission() {
+                return checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED;
+            }
+            @Override public void openAppByPackage(String pkg) {
+                AppEntry a = findAppByPackage(pkg);
+                if (a != null) launchApp(a);
+                else {
+                    Intent li = getPackageManager().getLaunchIntentForPackage(pkg);
+                    if (li != null) startIntentSafely(li);
+                }
+            }
+            @Override public void onNotifSummaryChanged() { refreshNotifSummaryPill(); }
+            @Override public void openNotifSummarySettings() { openControlCenterSheet(); }
+        });
+    }
+
+    private void refreshNotifSummaryPill() {
+        if (niagaraHeaderView == null) return;
+        if (!NotificationSummaryManager.isEnabled(this)) {
+            niagaraHeaderView.updateNotifSummary(0, "");
+            applyOneHandedListPadding();
+            return;
+        }
+        List<NotificationSummaryManager.BatchedNotif> items = NotificationSummaryManager.getBatchedItems(this);
+        if (items.isEmpty()) {
+            niagaraHeaderView.updateNotifSummary(0, "");
+        } else {
+            int[] hrs = NotificationSummaryManager.parseDeliveryHours(
+                    prefs.getString(NotificationSummaryManager.K_SUMMARY_HOURS, "9,13,19"));
+            int nextHr = NotificationSummaryManager.nextDeliveryHour(
+                    java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY), hrs);
+            niagaraHeaderView.updateNotifSummary(items.size(), "下次汇总 " + nextHr + ":00");
+        }
+        applyOneHandedListPadding();
+    }
+
+    private void openCalendarGlancePopup() {
+        if (glancePopup == null || niagaraHeaderView == null) {
+            openSystemCalendarApp();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+                && !prefs.getBoolean(K_SHOW_AGENDA, false)) {
+            prefs.edit().putBoolean(K_SHOW_AGENDA, true).apply();
+            refreshCalendarAgenda();
+        }
+        glancePopup.showCalendarPopup(niagaraHeaderView, new ArrayList<>(upcomingCalendarEvents));
+    }
+
+    private void openNotifSummaryGlancePopup() {
+        if (glancePopup == null || niagaraHeaderView == null) return;
+        glancePopup.showNotificationSummaryPopup(niagaraHeaderView, NotificationSummaryManager.getBatchedItems(this));
     }
 
     private String getEffectiveWeatherSummary() {
@@ -2062,15 +2219,17 @@ public class MainActivity extends Activity {
     private void handleWeatherBarClick() {
         String cur = getEffectiveWeatherSummary();
         boolean hasLoc = WeatherSyncEngine.hasLocationPermission(this);
-        if (!cur.isEmpty() || hasLoc) {
-            if (hasLoc) {
-                WeatherSyncEngine.fetchWeatherAsync(this, cur.isEmpty(), s -> refreshWeatherPill());
-            }
-            if (cur.isEmpty()) {
-                Toast.makeText(this, "正在同步实时天气...", Toast.LENGTH_SHORT).show();
-            } else {
-                openSystemWeatherApp();
-            }
+        boolean hasCity = WeatherSyncEngine.hasManualCity(this);
+        if (hasLoc || hasCity) {
+            WeatherSyncEngine.fetchWeatherAsync(this, cur.isEmpty(), s -> refreshWeatherPill());
+        }
+        if (glancePopup != null && niagaraHeaderView != null
+                && (hasLoc || hasCity || WeatherSyncEngine.getCachedForecast(this) != null)) {
+            glancePopup.showWeatherPopup(niagaraHeaderView);
+            return;
+        }
+        if (!cur.isEmpty()) {
+            glancePopup.showWeatherPopup(niagaraHeaderView);
             return;
         }
         showWeatherAuthSheet();
@@ -2083,16 +2242,25 @@ public class MainActivity extends Activity {
         final Runnable dismiss = () -> { if (holder[0] != null) holder[0].dismiss(); };
 
         box.addView(makeText("开启首页实时天气", 18.5f, theme.textPrimary, true));
-        TextView sub = makeText("授权定位后即可在首页顶部直接显示实时温度与天气图标，也可授权读取系统通知栏/流体云天气。", 12.5f, theme.textSecondary, false);
+        TextView sub = makeText("可手动搜索绑定城市（无需定位权限），或授权定位 / 通知读取实时同步本地温度。", 12.5f, theme.textSecondary, false);
         sub.setPadding(0, dp(4), 0, dp(12));
         box.addView(sub);
 
-        TextView locBtn = makeSheetButton("授权定位 · 直接显示实时天气（推荐）", () -> {
+        TextView cityBtn = makeSheetButton("手动搜索城市 · 免定位直出（推荐）", () -> {
+            dismiss.run();
+            showWeatherCityPickerDialog();
+        });
+        cityBtn.setBackground(theme.solidAccentButton(dpUnit, 15));
+        cityBtn.setTextColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams lp0 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp0.bottomMargin = dp(8);
+        box.addView(cityBtn, lp0);
+
+        TextView locBtn = makeSheetButton("授权粗略定位 · 自动跟随当前位置", () -> {
             dismiss.run();
             requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_WEATHER_LOC);
         });
-        locBtn.setBackground(theme.solidAccentButton(dpUnit, 15));
-        locBtn.setTextColor(0xFFFFFFFF);
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp1.bottomMargin = dp(8);
@@ -2536,7 +2704,8 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (popupController != null && popupController.isShowing()) {
+        if ((popupController != null && popupController.isShowing())
+                || (glancePopup != null && glancePopup.isShowing())) {
             return super.dispatchTouchEvent(ev);
         }
         int action = ev.getActionMasked();
@@ -4269,7 +4438,11 @@ public class MainActivity extends Activity {
                 fh.t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(15.5f));
                 boolean hasNotifPreview = newestMemberNotif != null && newestMemberApp != null;
                 if (hasNotifPreview) {
-                    String preview = (newestMemberNotif.title.isEmpty() ? "" : newestMemberNotif.title + "：") + newestMemberNotif.text;
+                    String mp = newestMemberApp.component != null ? newestMemberApp.component.getPackageName() : "";
+                    String preview = NotificationHubService.isPackagePrivate(MainActivity.this, mp)
+                            ? NotificationSummaryManager.maskIfPrivate(mp, Collections.singleton(mp),
+                                    newestMemberNotif.title, newestMemberNotif.text, 1)
+                            : ((newestMemberNotif.title.isEmpty() ? "" : newestMemberNotif.title + "：") + newestMemberNotif.text);
                     fh.t2.setText(newestMemberApp.label + " · " + preview);
                     fh.t2.setTextColor(theme.isLight ? 0xB8141824 : 0xCCE2E8F0);
                     fh.t2.setVisibility(View.VISIBLE);
@@ -4506,8 +4679,14 @@ public class MainActivity extends Activity {
             boolean hasNotif = (notif != null);
 
             if (hasNotif) {
-                String extraCount = notifCount > 1 ? (" · +" + (notifCount - 1)) : "";
-                String summary = (notif.title.isEmpty() ? "" : notif.title + "：") + notif.text + extraCount;
+                String summary;
+                if (NotificationHubService.isPackagePrivate(MainActivity.this, pkg)) {
+                    summary = NotificationSummaryManager.maskIfPrivate(
+                            pkg, Collections.singleton(pkg), notif.title, notif.text, notifCount);
+                } else {
+                    String extraCount = notifCount > 1 ? (" · +" + (notifCount - 1)) : "";
+                    summary = (notif.title.isEmpty() ? "" : notif.title + "：") + notif.text + extraCount;
+                }
                 h.subNotifView.setText(summary);
                 h.subNotifView.setTextColor(theme.isLight ? 0xB8141824 : 0xCCE2E8F0);
                 h.subNotifView.setTypeface(typeface);
@@ -5594,6 +5773,211 @@ public class MainActivity extends Activity {
             @Override public void openNotificationListenerSettings() {
                 startIntentSafely(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
             }
+            @Override public void onHideStatusBarChanged(boolean hide) {
+                prefs.edit().putBoolean(K_HIDE_STATUS_BAR, hide).apply();
+                applyImmersiveStatusBar();
+            }
+            @Override public String getWeatherCitySummary() {
+                String c = WeatherSyncEngine.getManualCityName(MainActivity.this);
+                return c.isEmpty() ? "自动定位" : c;
+            }
+            @Override public void openWeatherCityPicker() { showWeatherCityPickerDialog(); }
+            @Override public void onNotifSummaryChanged(boolean enabled) {
+                prefs.edit().putBoolean(NotificationSummaryManager.K_SUMMARY_ENABLED, enabled).apply();
+                refreshNotifSummaryPill();
+                if (enabled) {
+                    Toast.makeText(MainActivity.this, "已开启通知摘要批量收纳", Toast.LENGTH_SHORT).show();
+                }
+            }
+            @Override public void openNotifPrivacyAppsPicker() { showNotifPrivacyAppsPickerDialog(); }
+            @Override public void openNotifSummaryHoursPicker() { showNotifSummaryHoursPickerDialog(); }
+            @Override public void onUsageBreakerChanged(boolean enabled) {
+                prefs.edit().putBoolean(GestureLockService.K_USAGE_BREAKER_ENABLED, enabled).apply();
+                if (enabled) {
+                    if (Build.VERSION.SDK_INT >= 33
+                            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF_PERM);
+                    }
+                    if (!GestureLockService.isRunning()) {
+                        Toast.makeText(MainActivity.this, "提示：请确认无障碍服务已开启，以便防沉迷计时生效", Toast.LENGTH_LONG).show();
+                    }
+                }
+            }
+            @Override public String getUsageBreakerSummary() {
+                int mins = prefs.getInt(GestureLockService.K_USAGE_BREAKER_MINUTES, 20);
+                String raw = prefs.getString(GestureLockService.K_USAGE_BREAKER_PKGS, "");
+                int cnt = 0;
+                if (!raw.isEmpty()) {
+                    for (String p : raw.split("\\|")) if (!p.isEmpty()) cnt++;
+                }
+                return mins + "分钟 · " + (cnt == 0 ? "全部应用" : (cnt + " 个应用"));
+            }
+            @Override public void openUsageBreakerConfig() { showUsageBreakerConfigDialog(); }
+        });
+    }
+
+    private void showWeatherCityPickerDialog() {
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final Dialog[] holder = new Dialog[1];
+        final Runnable dismiss = () -> { if (holder[0] != null) holder[0].dismiss(); };
+
+        box.addView(makeText("设置天气城市", 18f, theme.textPrimary, true));
+        String curCity = WeatherSyncEngine.getManualCityName(this);
+        TextView tip = makeText(curCity.isEmpty()
+                ? "输入城市中英文名或拼音搜索（如：北京、上海、Tokyo），免定位权限直接同步。"
+                : ("当前固定城市：" + curCity + " · 可搜索切换或恢复自动定位"),
+                12.2f, theme.textSecondary, false);
+        tip.setPadding(0, dp(3), 0, dp(10));
+        box.addView(tip);
+
+        final EditText input = new EditText(this);
+        styleGlassEditText(input, "输入城市名（如：杭州 / Beijing / Tokyo）");
+        input.setSingleLine(true);
+        box.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final LinearLayout resultsBox = new LinearLayout(this);
+        resultsBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams rbp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbp.topMargin = dp(8);
+        box.addView(resultsBox, rbp);
+
+        List<TextView> actions = new ArrayList<>();
+        actions.add(makeSheetButton("清除并用自动定位", () -> {
+            WeatherSyncEngine.clearManualCity(MainActivity.this);
+            WeatherSyncEngine.fetchWeatherAsync(MainActivity.this, true, s -> refreshWeatherPill());
+            dismiss.run();
+            Toast.makeText(MainActivity.this, "已切换回自动定位", Toast.LENGTH_SHORT).show();
+        }));
+        TextView searchBtn = makeSheetButton("搜索城市", () -> {
+            String q = input.getText().toString().trim();
+            if (q.isEmpty()) return;
+            resultsBox.removeAllViews();
+            resultsBox.addView(makeText("正在查询城市列表…", 12.5f, theme.textSecondary, false));
+            WeatherSyncEngine.searchCitiesAsync(q, cities -> {
+                resultsBox.removeAllViews();
+                if (cities.isEmpty()) {
+                    resultsBox.addView(makeText("未找到匹配城市，请更换关键词重试", 12.5f, theme.textSecondary, false));
+                    return;
+                }
+                List<TextView> cBtns = new ArrayList<>();
+                for (final WeatherSyncEngine.CityCandidate cc : cities) {
+                    String sub = cc.name + (!cc.admin.isEmpty() ? (" · " + cc.admin) : "")
+                            + (!cc.country.isEmpty() ? (" (" + cc.country + ")") : "");
+                    cBtns.add(makeSheetButton(sub, () -> {
+                        WeatherSyncEngine.setManualCity(MainActivity.this, cc.name, cc.lat, cc.lon);
+                        Toast.makeText(MainActivity.this, "正在同步「" + cc.name + "」天气…", Toast.LENGTH_SHORT).show();
+                        WeatherSyncEngine.fetchWeatherAsync(MainActivity.this, true, s -> refreshWeatherPill());
+                        dismiss.run();
+                    }));
+                }
+                addGridButtons(resultsBox, cBtns, 1);
+            });
+        });
+        searchBtn.setBackground(theme.solidAccentButton(dpUnit, 14));
+        searchBtn.setTextColor(0xFFFFFFFF);
+        actions.add(searchBtn);
+        addGridButtons(box, actions, 2);
+
+        holder[0] = showBottomSheetDialog(box);
+    }
+
+    private void showNotifPrivacyAppsPickerDialog() {
+        final Set<String> hidden = new HashSet<>(getStringList(K_HIDDEN));
+        final List<AppEntry> candidates = new ArrayList<>();
+        for (AppEntry a : allApps) {
+            if (a != virtualSettingsApp && a.component != null && !hidden.contains(a.idKey)) candidates.add(a);
+        }
+        Set<String> privPkgs = NotificationSummaryManager.getPrivatePackages(this);
+        List<String> curKeys = new ArrayList<>();
+        for (AppEntry a : candidates) {
+            if (privPkgs.contains(a.component.getPackageName())) curKeys.add(a.idKey);
+        }
+        currentSheetDialog = AppPickerSheet.showMultiSelect(
+                appPickerHost(),
+                "隐私通知内容脱敏",
+                "勾选后，桌面仅保留未读圆点与数量提示，隐藏标题与正文防止偷窥",
+                candidates,
+                curKeys,
+                "取消",
+                null,
+                "保存脱敏列表",
+                updated -> {
+                    Set<String> pkgs = new LinkedHashSet<>();
+                    for (String k : updated) {
+                        AppEntry a = findAppByKey(k);
+                        if (a != null && a.component != null) pkgs.add(a.component.getPackageName());
+                    }
+                    NotificationSummaryManager.setPrivatePackages(MainActivity.this, pkgs);
+                    if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
+                    Toast.makeText(MainActivity.this, "已更新 " + pkgs.size() + " 个隐私脱敏应用", Toast.LENGTH_SHORT).show();
+                });
+    }
+
+    private void showNotifSummaryHoursPickerDialog() {
+        final String[] labels = {
+                "早中晚 3 次 (9:00 · 13:00 · 19:00)",
+                "午晚 2 次 (12:00 · 18:00 · 21:00)",
+                "全天候高频每 2 小时 (8:00..22:00)",
+                "仅晚间下班汇总 (18:00 · 21:00)"
+        };
+        final String[] presets = {"9,13,19", "12,18,21", "8,10,12,14,16,18,20,22", "18,21"};
+        String cur = prefs.getString(NotificationSummaryManager.K_SUMMARY_HOURS, "9,13,19");
+        int sel = 0;
+        for (int i = 0; i < presets.length; i++) {
+            if (presets[i].equals(cur)) { sel = i; break; }
+        }
+        showSingleChoiceDialog("通知摘要重点投递时段", labels, sel, idx -> {
+            prefs.edit().putString(NotificationSummaryManager.K_SUMMARY_HOURS, presets[idx]).apply();
+            refreshNotifSummaryPill();
+            Toast.makeText(MainActivity.this, "已设为：" + labels[idx], Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void showUsageBreakerConfigDialog() {
+        final String[] minLabels = {"10 分钟提醒休息", "15 分钟提醒休息", "20 分钟提醒休息（推荐）", "30 分钟提醒休息", "45 分钟提醒休息"};
+        final int[] mins = {10, 15, 20, 30, 45};
+        int curMin = prefs.getInt(GestureLockService.K_USAGE_BREAKER_MINUTES, 20);
+        int sel = 2;
+        for (int i = 0; i < mins.length; i++) {
+            if (mins[i] == curMin) { sel = i; break; }
+        }
+        showSingleChoiceDialog("防沉迷单次连续使用阈值（选择后可继续指定应用）", minLabels, sel, idx -> {
+            prefs.edit().putInt(GestureLockService.K_USAGE_BREAKER_MINUTES, mins[idx]).apply();
+            final List<AppEntry> candidates = new ArrayList<>();
+            for (AppEntry a : allApps) {
+                if (a != virtualSettingsApp && a.component != null) candidates.add(a);
+            }
+            Set<String> curSet = new HashSet<>();
+            String raw = prefs.getString(GestureLockService.K_USAGE_BREAKER_PKGS, "");
+            if (!raw.isEmpty()) curSet.addAll(Arrays.asList(raw.split("\\|")));
+            List<String> curKeys = new ArrayList<>();
+            for (AppEntry a : candidates) {
+                if (curSet.contains(a.component.getPackageName())) curKeys.add(a.idKey);
+            }
+            currentSheetDialog = AppPickerSheet.showMultiSelect(
+                    appPickerHost(),
+                    "选择防沉迷守护应用（空选代表全部应用）",
+                    "已设单次阈值：" + mins[idx] + " 分钟 · 建议勾选短视频、游戏等易沉迷应用",
+                    candidates,
+                    curKeys,
+                    "跳过",
+                    null,
+                    "保存守护范围",
+                    updated -> {
+                        Set<String> pkgs = new LinkedHashSet<>();
+                        for (String k : updated) {
+                            AppEntry a = findAppByKey(k);
+                            if (a != null && a.component != null) pkgs.add(a.component.getPackageName());
+                        }
+                        prefs.edit().putString(GestureLockService.K_USAGE_BREAKER_PKGS,
+                                pkgs.isEmpty() ? "" : TextUtils.join("|", pkgs)).apply();
+                        Toast.makeText(MainActivity.this,
+                                pkgs.isEmpty() ? ("已设全局 " + mins[idx] + " 分钟提醒") : ("已守护 " + pkgs.size() + " 个应用"),
+                                Toast.LENGTH_SHORT).show();
+                    });
         });
     }
 
@@ -6732,13 +7116,15 @@ public class MainActivity extends Activity {
 
     private void refreshCalendarAgenda() {
         if (niagaraHeaderView == null) return;
-        if (!prefs.getBoolean(K_SHOW_AGENDA, false)
-                || checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            upcomingCalendarEvents.clear();
             niagaraHeaderView.updateAgenda(null);
             applyOneHandedListPadding();
             return;
         }
+        final boolean showInline = prefs.getBoolean(K_SHOW_AGENDA, false);
         AppExecutors.getInstance().computation().execute(() -> {
+            final List<GlanceDetailPopup.CalendarEventItem> found = new ArrayList<>();
             String summary = null;
             long eid = -1, b0 = 0, e0 = 0;
             Cursor c = null;
@@ -6746,19 +7132,35 @@ public class MainActivity extends Activity {
                 long now = System.currentTimeMillis();
                 Uri.Builder ub = CalendarContract.Instances.CONTENT_URI.buildUpon();
                 ContentUris.appendId(ub, now);
-                ContentUris.appendId(ub, now + 48L * 3600 * 1000);
+                ContentUris.appendId(ub, now + 7L * 24L * 3600L * 1000L);
                 c = getContentResolver().query(ub.build(),
-                        new String[]{CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.TITLE,
-                                CalendarContract.Instances.BEGIN, CalendarContract.Instances.END},
+                        new String[]{CalendarContract.Instances.EVENT_ID,
+                                CalendarContract.Instances.TITLE,
+                                CalendarContract.Instances.BEGIN,
+                                CalendarContract.Instances.END,
+                                CalendarContract.Instances.ALL_DAY,
+                                CalendarContract.Instances.EVENT_LOCATION},
                         CalendarContract.Instances.END + ">?", new String[]{String.valueOf(now)},
                         CalendarContract.Instances.BEGIN + " ASC");
-                if (c != null && c.moveToFirst()) {
-                    eid = c.getLong(0);
-                    String t = c.getString(1);
-                    b0 = c.getLong(2);
-                    e0 = c.getLong(3);
-                    SimpleDateFormat hm = new SimpleDateFormat("M月d日 HH:mm", Locale.CHINA);
-                    summary = (TextUtils.isEmpty(t) ? "未命名日程" : t) + " · " + hm.format(new Date(b0));
+                if (c != null) {
+                    while (c.moveToNext() && found.size() < 16) {
+                        long evId = c.getLong(0);
+                        String title = c.getString(1);
+                        long b = c.getLong(2);
+                        long e = c.getLong(3);
+                        boolean allDay = c.getInt(4) == 1;
+                        String loc = c.getString(5);
+                        if (TextUtils.isEmpty(title)) title = "未命名日程";
+                        found.add(new GlanceDetailPopup.CalendarEventItem(evId, b, e, allDay, title, loc));
+                        if (found.size() == 1) {
+                            eid = evId;
+                            b0 = b;
+                            e0 = e;
+                            if (showInline) {
+                                summary = formatSmartAgendaLine(now, b, allDay, title);
+                            }
+                        }
+                    }
                 }
             } catch (Throwable ignored) {
             } finally {
@@ -6770,12 +7172,29 @@ public class MainActivity extends Activity {
                 nextEventId = fId;
                 nextEventStart = fb;
                 nextEventEnd = fe;
+                upcomingCalendarEvents.clear();
+                upcomingCalendarEvents.addAll(found);
                 if (niagaraHeaderView != null) {
                     niagaraHeaderView.updateAgenda(fSum);
                     applyOneHandedListPadding();
                 }
             });
         });
+    }
+
+    private static String formatSmartAgendaLine(long nowMs, long beginMs, boolean allDay, String title) {
+        if (beginMs <= nowMs) return "正在进行 · " + title;
+        java.util.Calendar nowCal = java.util.Calendar.getInstance();
+        java.util.Calendar evCal = java.util.Calendar.getInstance();
+        evCal.setTimeInMillis(beginMs);
+        int nowDay = nowCal.get(java.util.Calendar.DAY_OF_YEAR) + nowCal.get(java.util.Calendar.YEAR) * 400;
+        int evDay = evCal.get(java.util.Calendar.DAY_OF_YEAR) + evCal.get(java.util.Calendar.YEAR) * 400;
+        SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.CHINA);
+        String timeStr;
+        if (evDay == nowDay) timeStr = allDay ? "今天全天" : ("今天 " + hm.format(new Date(beginMs)));
+        else if (evDay == nowDay + 1) timeStr = allDay ? "明天全天" : ("明天 " + hm.format(new Date(beginMs)));
+        else timeStr = new SimpleDateFormat(allDay ? "M月d日" : "M月d日 HH:mm", Locale.CHINA).format(new Date(beginMs));
+        return title + " · " + timeStr;
     }
 
     private void openActiveCalendarEvent() {
@@ -7098,7 +7517,13 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "已授权，正在同步实时天气...", Toast.LENGTH_SHORT).show();
                 WeatherSyncEngine.fetchWeatherAsync(this, true, s -> refreshWeatherPill());
             } else {
-                Toast.makeText(this, "未授予位置权限，可开启通知读取同步系统天气", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "未授予位置权限，可手动选城或开启通知读取同步天气", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_NOTIF_PERM) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "已授权发送休息提醒通知", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "未授予通知权限，防沉迷提醒将无法弹窗显示", Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -7176,6 +7601,10 @@ public class MainActivity extends Activity {
     private void handleBackAction() {
         if (homeReorderMode) {
             exitHomeReorderMode(true);
+            return;
+        }
+        if (glancePopup != null && glancePopup.isShowing()) {
+            glancePopup.dismiss(true);
             return;
         }
         if (popupController != null && popupController.isShowing()) {
