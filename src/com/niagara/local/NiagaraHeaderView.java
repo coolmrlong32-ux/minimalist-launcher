@@ -87,6 +87,7 @@ final class NiagaraHeaderView extends LinearLayout {
     private final View mediaProgressFill;
 
     private final LinearLayout homeWidgetsBox;
+    private final NiagaraWidgetStackView widgetStackView;
     private final View gravitySpacer;
 
     NiagaraHeaderView(Context ctx, AuroraTheme theme, Typeface typeface, float textScale,
@@ -309,12 +310,15 @@ final class NiagaraHeaderView extends LinearLayout {
         mbLp.topMargin = dp(4);
         contentBox.addView(mediaBar, mbLp);
 
-        // 7. 原生桌面微件宿主容器
+        // 7. 原生桌面微件堆叠容器 (Widget Stack)
         homeWidgetsBox = new LinearLayout(ctx);
         homeWidgetsBox.setOrientation(VERTICAL);
         homeWidgetsBox.setVisibility(View.GONE);
+        widgetStackView = new NiagaraWidgetStackView(ctx, theme, dp);
+        homeWidgetsBox.addView(widgetStackView, new LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LayoutParams hwLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hwLp.topMargin = dp(4);
+        hwLp.topMargin = dp(8);
         contentBox.addView(homeWidgetsBox, hwLp);
 
         // 8. 单手黄金区呼吸留白垫片（内容少时自然下沉常用列表，贴微件或多应用时自动收紧同滚）
@@ -501,6 +505,10 @@ final class NiagaraHeaderView extends LinearLayout {
         return homeWidgetsBox;
     }
 
+    NiagaraWidgetStackView getWidgetStackView() {
+        return widgetStackView;
+    }
+
     int measureContentHeightWithoutSpacer(int widthPx) {
         if (widthPx <= 0) return contentBox.getHeight();
         contentBox.measure(
@@ -523,6 +531,7 @@ final class NiagaraHeaderView extends LinearLayout {
     }
 
     boolean hasPinnedWidgetsVisible() {
-        return homeWidgetsBox.getVisibility() == View.VISIBLE && homeWidgetsBox.getChildCount() > 0;
+        return homeWidgetsBox.getVisibility() == View.VISIBLE
+                && widgetStackView.getVisibility() == View.VISIBLE;
     }
 }

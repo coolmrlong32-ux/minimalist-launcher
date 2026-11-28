@@ -44,6 +44,8 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
@@ -171,32 +173,39 @@ public class MainActivity extends Activity {
         static final int TYPE_SHORTCUT_RESULT = 5;
         static final int TYPE_WEB_SEARCH = 6;
         static final int TYPE_SURFACED_DIVIDER = 7;
-        static final int VIEW_TYPE_COUNT = 8;
+        static final int TYPE_PINNED_SHORTCUT = 8;
+        static final int VIEW_TYPE_COUNT = 9;
 
         final int type;
         final String text;
         final AppEntry app;
         final int folderIdx;
         final ShortcutInfo shortcut;
+        final String slotToken;
 
         StreamRow(int type, String text, AppEntry app) {
-            this(type, text, app, -1, null);
+            this(type, text, app, -1, null, null);
         }
 
         StreamRow(int type, String text, AppEntry app, int folderIdx) {
-            this(type, text, app, folderIdx, null);
+            this(type, text, app, folderIdx, null, null);
         }
 
         StreamRow(int type, String text, AppEntry app, ShortcutInfo shortcut) {
-            this(type, text, app, -1, shortcut);
+            this(type, text, app, -1, shortcut, null);
         }
 
         StreamRow(int type, String text, AppEntry app, int folderIdx, ShortcutInfo shortcut) {
+            this(type, text, app, folderIdx, shortcut, null);
+        }
+
+        StreamRow(int type, String text, AppEntry app, int folderIdx, ShortcutInfo shortcut, String slotToken) {
             this.type = type;
             this.text = text;
             this.app = app;
             this.folderIdx = folderIdx;
             this.shortcut = shortcut;
+            this.slotToken = slotToken;
         }
     }
 
@@ -259,7 +268,21 @@ public class MainActivity extends Activity {
     private static final String K_CUSTOM_ICONS = "custom_app_icons_v1";
     private static final String K_ONE_HAND_GRAVITY = "one_hand_gravity_v1";
     private static final String K_COIN_TAP_ACTION = "coin_tap_action_v1";
+    private static final String K_COIN_TAP_TARGET = "coin_tap_target_v1";
+    private static final String K_COIN_UP_ACTION = "coin_up_action_v1";
+    private static final String K_COIN_UP_TARGET = "coin_up_target_v1";
     private static final String K_SEARCH_ENGINE = "search_engine_v1";
+
+    private static final int COIN_ACT_RECENTS = 0;
+    private static final int COIN_ACT_SEARCH = 1;
+    private static final int COIN_ACT_ASSIST = 2;
+    private static final int COIN_ACT_HIDE = 3;
+    private static final int COIN_ACT_LAUNCH_APP = 4;
+    private static final int COIN_ACT_LAUNCH_SHORTCUT = 5;
+    private static final int COIN_ACT_OPEN_FOLDER = 6;
+    private static final int COIN_ACT_FLASHLIGHT = 7;
+    private static final int COIN_ACT_NOTIF_SHADE = 8;
+    private static final int COIN_ACT_MEDIA_TOGGLE = 9;
 
     private static final int REQ_EXPORT_JSON = 201;
     private static final int REQ_IMPORT_JSON = 202;
@@ -283,7 +306,26 @@ public class MainActivity extends Activity {
             "多任务后台卡片",
             "极速搜索（原生模式）",
             "唤醒小布语音助手",
-            "隐藏悬浮按钮"
+            "隐藏悬浮按钮",
+            "启动指定应用",
+            "启动指定快捷方式",
+            "弹出指定文件夹",
+            "手电筒开关",
+            "展开通知栏",
+            "媒体播放 / 暂停"
+    };
+    private static final int[] COIN_UP_ACTION_CODES = {-1, 0, 1, 2, 4, 5, 6, 7, 8, 9};
+    private static final String[] COIN_UP_ACTION_LABELS = {
+            "切换首页 / 全部应用（默认）",
+            "多任务后台卡片",
+            "极速搜索（原生模式）",
+            "唤醒小布语音助手",
+            "启动指定应用",
+            "启动指定快捷方式",
+            "弹出指定文件夹",
+            "手电筒开关",
+            "展开通知栏",
+            "媒体播放 / 暂停"
     };
     private static final String[] SEARCH_ENGINE_NAMES = {
             "必应 (Bing)",
@@ -368,6 +410,14 @@ public class MainActivity extends Activity {
     private Map<String, String> customIconsCache = null;
     private Map<String, List<String>> appPopupsCache = null;
     private List<String> lastSurfacedKeys = Collections.emptyList();
+    private final List<String> homeSlots = new ArrayList<>();
+    private final Map<String, ShortcutInfo> pinnedShortcutMap = new HashMap<>();
+    private final Map<String, Drawable> pinnedShortcutIconMap = new HashMap<>();
+    private boolean homeReorderMode = false;
+    private int homeDraggingRow = -1;
+    private float homeDragAnchorY = 0f;
+    private TextView homeReorderDonePill;
+    private boolean torchActive = false;
 
     private GestureDetector gestureDetector;
     private Dialog currentSheetDialog;
@@ -865,26 +915,24 @@ public class MainActivity extends Activity {
         searchCardLp.bottomMargin = dp(12);
         root.addView(searchBarCard, searchCardLp);
 
-        // 4. 右下角 Niagara 灵动悬浮按钮（平滑形变淡出联动搜索）
+        // 4. 右下角 Niagara 灵动悬浮按钮（平滑形变淡出联动搜索 + 轻点/上滑双独立绑定）
         coinButton = new NiagaraCoinButton(this);
         coinButton.bindTheme(theme);
         applyCoinButtonConfig();
         coinButton.setCallback(new NiagaraCoinButton.ActionCallback() {
             @Override
             public void onTap() {
-                int act = prefs.getInt(K_COIN_TAP_ACTION, 1);
-                if (act == 1) {
-                    if (searchActive) closeInstantSearch();
-                    else openInstantSearch();
-                } else if (act == 2) {
-                    if (!launchColorOsXiaoBu()) openInstantSearch();
-                } else {
-                    quickLaunchRecentsOverview();
-                }
+                executeCoinAction(prefs.getInt(K_COIN_TAP_ACTION, COIN_ACT_SEARCH),
+                        prefs.getString(K_COIN_TAP_TARGET, ""));
             }
             @Override
             public void onSwipeUp() {
-                switchStreamMode(!inAllAppsMode);
+                int upAct = prefs.getInt(K_COIN_UP_ACTION, -1);
+                if (upAct < 0) {
+                    switchStreamMode(!inAllAppsMode);
+                } else {
+                    executeCoinAction(upAct, prefs.getString(K_COIN_UP_TARGET, ""));
+                }
             }
             @Override
             public void onSwipeDown() {
@@ -894,8 +942,11 @@ public class MainActivity extends Activity {
             @Override
             public void onSwipeLeft() {
                 if (searchActive || inAllAppsMode) returnToHomeFavorites();
-                else if (prefs.getInt(K_COIN_TAP_ACTION, 1) == 1) quickLaunchRecentsOverview();
-                else openInstantSearch();
+                else if (prefs.getInt(K_COIN_TAP_ACTION, COIN_ACT_SEARCH) == COIN_ACT_SEARCH) {
+                    quickLaunchRecentsOverview();
+                } else {
+                    openInstantSearch();
+                }
             }
             @Override
             public void onLongPress() {
@@ -907,6 +958,19 @@ public class MainActivity extends Activity {
                 Gravity.BOTTOM | (prefs.getBoolean(K_COIN_LEFT, false) ? Gravity.START : Gravity.END));
         root.addView(coinButton, coinLp);
         coinButton.bringToFront();
+
+        // 5. 首页原地拖拽排序完成浮标
+        homeReorderDonePill = makeText("✓ 完成首页排序", 13.5f, 0xFFFFFFFF, true);
+        homeReorderDonePill.setBackground(theme.solidAccentButton(dpUnit, 22));
+        homeReorderDonePill.setPadding(dp(22), dp(11), dp(22), dp(11));
+        homeReorderDonePill.setElevation(dp(8));
+        homeReorderDonePill.setVisibility(View.GONE);
+        homeReorderDonePill.setOnClickListener(v -> exitHomeReorderMode(true));
+        FrameLayout.LayoutParams reorderDoneLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        reorderDoneLp.bottomMargin = dp(28);
+        root.addView(homeReorderDonePill, reorderDoneLp);
 
         // API 30+ 120Hz 紧贴软键盘逐帧联动（WindowInsetsAnimation.Callback）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -1384,11 +1448,224 @@ public class MainActivity extends Activity {
 
     private void applyCoinButtonConfig() {
         if (coinButton == null) return;
-        int act = prefs.getInt(K_COIN_TAP_ACTION, 1);
-        if (act == 1) coinButton.setIconMode(NiagaraCoinButton.ICON_SEARCH);
-        else if (act == 2) coinButton.setIconMode(NiagaraCoinButton.ICON_ASSIST);
+        int act = prefs.getInt(K_COIN_TAP_ACTION, COIN_ACT_SEARCH);
+        if (act == COIN_ACT_SEARCH) coinButton.setIconMode(NiagaraCoinButton.ICON_SEARCH);
+        else if (act == COIN_ACT_ASSIST) coinButton.setIconMode(NiagaraCoinButton.ICON_ASSIST);
+        else if (act == COIN_ACT_NOTIF_SHADE) coinButton.setIconMode(NiagaraCoinButton.ICON_NOTIFS);
+        else if (act == COIN_ACT_MEDIA_TOGGLE) coinButton.setIconMode(NiagaraCoinButton.ICON_MEDIA);
+        else if (act == COIN_ACT_LAUNCH_APP || act == COIN_ACT_LAUNCH_SHORTCUT) coinButton.setIconMode(NiagaraCoinButton.ICON_APPS);
+        else if (act == COIN_ACT_OPEN_FOLDER) coinButton.setIconMode(NiagaraCoinButton.ICON_FOLDER);
         else coinButton.setIconMode(NiagaraCoinButton.ICON_RECENTS);
-        coinButton.setUserHidden(act == 3);
+        coinButton.setUserHidden(act == COIN_ACT_HIDE);
+    }
+
+    private void executeCoinAction(int act, String target) {
+        if (act == COIN_ACT_SEARCH) {
+            if (searchActive) closeInstantSearch();
+            else openInstantSearch();
+        } else if (act == COIN_ACT_ASSIST) {
+            if (!launchColorOsXiaoBu()) openInstantSearch();
+        } else if (act == COIN_ACT_LAUNCH_APP) {
+            AppEntry app = findAppByKey(target);
+            if (app != null) launchApp(app, coinButton);
+            else Toast.makeText(this, "请在控制中心绑定悬浮按钮的目标应用", Toast.LENGTH_SHORT).show();
+        } else if (act == COIN_ACT_LAUNCH_SHORTCUT) {
+            if (!startShortcutToken(target)) {
+                Toast.makeText(this, "未能启动所选快捷方式，请重新绑定", Toast.LENGTH_SHORT).show();
+            }
+        } else if (act == COIN_ACT_OPEN_FOLDER) {
+            int fi = HomeSlotStore.findFolderIndexById(getFoldersArray(), target);
+            if (fi >= 0 && popupController != null) {
+                if (inAllAppsMode || searchActive) returnToHomeFavorites();
+                View anchor = findFolderRowViewOrFallback(fi);
+                popupController.showFolderPopup(anchor, fi, false);
+            } else {
+                Toast.makeText(this, "未找到目标文件夹，请重新绑定", Toast.LENGTH_SHORT).show();
+            }
+        } else if (act == COIN_ACT_FLASHLIGHT) {
+            toggleFlashlight();
+        } else if (act == COIN_ACT_NOTIF_SHADE) {
+            expandSystemNotificationPanel();
+        } else if (act == COIN_ACT_MEDIA_TOGGLE) {
+            toggleMediaPlaybackFromCoin();
+        } else {
+            quickLaunchRecentsOverview();
+        }
+    }
+
+    private View findFolderRowViewOrFallback(int folderIdx) {
+        if (streamListView != null) {
+            int first = streamListView.getFirstVisiblePosition();
+            int headerCount = streamListView.getHeaderViewsCount();
+            for (int i = 0; i < streamListView.getChildCount(); i++) {
+                int rawPos = first + i;
+                int pos = rawPos - headerCount;
+                if (pos >= 0 && pos < streamRows.size()) {
+                    StreamRow r = streamRows.get(pos);
+                    if (r.type == StreamRow.TYPE_FOLDER && r.folderIdx == folderIdx) {
+                        return streamListView.getChildAt(i);
+                    }
+                }
+            }
+        }
+        return coinButton != null ? coinButton : workspaceMainColumn;
+    }
+
+    private void toggleFlashlight() {
+        try {
+            CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
+            if (cm == null) return;
+            for (String id : cm.getCameraIdList()) {
+                CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+                Boolean hasFlash = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                Integer facing = cc.get(CameraCharacteristics.LENS_FACING);
+                if (Boolean.TRUE.equals(hasFlash)
+                        && (facing == null || facing == CameraCharacteristics.LENS_FACING_BACK)) {
+                    torchActive = !torchActive;
+                    cm.setTorchMode(id, torchActive);
+                    Toast.makeText(this, torchActive ? "手电筒已开启" : "手电筒已关闭", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            }
+            Toast.makeText(this, "当前设备不支持闪光灯控制", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法切换手电筒", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void toggleMediaPlaybackFromCoin() {
+        if (activeMediaController == null) bindActiveMediaSession();
+        if (activeMediaController == null) {
+            Toast.makeText(this, "当前无活跃媒体会话", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            PlaybackState st = activeMediaController.getPlaybackState();
+            boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
+            if (playing) activeMediaController.getTransportControls().pause();
+            else activeMediaController.getTransportControls().play();
+        } catch (Throwable ignored) {}
+    }
+
+    private void enterHomeReorderMode() {
+        if (homeReorderMode) return;
+        if (popupController != null && popupController.isShowing()) popupController.dismiss(false);
+        if (currentSheetDialog != null && currentSheetDialog.isShowing()) currentSheetDialog.dismiss();
+        if (inAllAppsMode || searchActive) returnToHomeFavorites();
+        homeReorderMode = true;
+        homeDraggingRow = -1;
+        if (homeReorderDonePill != null) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) homeReorderDonePill.getLayoutParams();
+            lp.bottomMargin = currentNavBottomPx + dp(22);
+            homeReorderDonePill.setLayoutParams(lp);
+            homeReorderDonePill.setVisibility(View.VISIBLE);
+            homeReorderDonePill.bringToFront();
+        }
+        if (coinButton != null) coinButton.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f).setDuration(150).start();
+        rebuildStreamRows();
+        Toast.makeText(this, "已进入首页原地排序：拖拽右侧 ≡ 手柄，或点按顶部完成", Toast.LENGTH_SHORT).show();
+    }
+
+    private void exitHomeReorderMode(boolean save) {
+        if (!homeReorderMode) return;
+        homeReorderMode = false;
+        homeDraggingRow = -1;
+        if (save) {
+            HomeSlotStore.saveSlots(prefs, homeSlots, true);
+        }
+        if (homeReorderDonePill != null) homeReorderDonePill.setVisibility(View.GONE);
+        if (coinButton != null) coinButton.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160).start();
+        rebuildStreamRows();
+    }
+
+    private ShortcutInfo resolvePinnedShortcut(String scToken) {
+        if (scToken == null || !HomeSlotStore.isShortcutSlot(scToken)) return null;
+        ShortcutInfo cached = pinnedShortcutMap.get(scToken);
+        if (cached != null) return cached;
+        String[] parts = HomeSlotStore.parseShortcutToken(scToken);
+        if (parts == null) return null;
+        String pkg = parts[0];
+        String sid = parts[1];
+        long serial = 0L;
+        try { serial = Long.parseLong(parts[2]); } catch (Throwable ignored) {}
+        for (ShortcutSearchEntry s : cachedShortcuts) {
+            if (s.shortcut != null && pkg.equals(s.shortcut.getPackage())
+                    && sid.equals(s.shortcut.getId())
+                    && (s.owner == null || s.owner.userSerial == serial)) {
+                pinnedShortcutMap.put(scToken, s.shortcut);
+                return s.shortcut;
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1 && launcherApps != null) {
+            try {
+                UserHandle uh = userCache.get(serial);
+                if (uh == null) uh = Process.myUserHandle();
+                LauncherApps.ShortcutQuery q = new LauncherApps.ShortcutQuery();
+                q.setPackage(pkg);
+                q.setShortcutIds(Collections.singletonList(sid));
+                q.setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                        | LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC
+                        | LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST);
+                List<ShortcutInfo> res = launcherApps.getShortcuts(q, uh);
+                if (res != null && !res.isEmpty()) {
+                    pinnedShortcutMap.put(scToken, res.get(0));
+                    return res.get(0);
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private AppEntry resolveShortcutOwner(String scToken) {
+        String[] parts = HomeSlotStore.parseShortcutToken(scToken);
+        if (parts == null) return null;
+        String pkg = parts[0];
+        long serial = 0L;
+        try { serial = Long.parseLong(parts[2]); } catch (Throwable ignored) {}
+        AppEntry fallback = null;
+        for (AppEntry a : allApps) {
+            if (a.isShortcut || a.component == null) continue;
+            if (pkg.equals(a.component.getPackageName())) {
+                if (a.userSerial == serial) return a;
+                if (fallback == null) fallback = a;
+            }
+        }
+        return fallback;
+    }
+
+    private Drawable getPinnedShortcutDrawable(String scToken, ShortcutInfo sc, AppEntry owner) {
+        Drawable cached = pinnedShortcutIconMap.get(scToken);
+        if (cached != null) return cached;
+        Drawable raw = null;
+        if (sc != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1 && launcherApps != null) {
+            try {
+                raw = launcherApps.getShortcutIconDrawable(sc, getResources().getDisplayMetrics().densityDpi);
+            } catch (Throwable ignored) {}
+        }
+        if (raw == null && owner != null) return getShapedIcon(owner);
+        if (raw != null) {
+            pinnedShortcutIconMap.put(scToken, raw);
+            return raw;
+        }
+        return null;
+    }
+
+    private boolean startShortcutToken(String scToken) {
+        ShortcutInfo sc = resolvePinnedShortcut(scToken);
+        AppEntry owner = resolveShortcutOwner(scToken);
+        if (sc != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1 && launcherApps != null) {
+            try {
+                UserHandle uh = sc.getUserHandle() != null ? sc.getUserHandle()
+                        : (owner != null && owner.user != null ? owner.user : Process.myUserHandle());
+                launcherApps.startShortcut(sc.getPackage(), sc.getId(), null, null, uh);
+                return true;
+            } catch (Throwable ignored) {}
+        }
+        if (owner != null) {
+            launchApp(owner);
+            return true;
+        }
+        return false;
     }
 
     private void openSystemCalendarApp() {
@@ -1407,19 +1684,38 @@ public class MainActivity extends Activity {
     private void refreshHomeWidgets() {
         if (niagaraHeaderView == null || widgetHelper == null) return;
         LinearLayout widgetsBox = niagaraHeaderView.getWidgetsContainer();
+        NiagaraWidgetStackView stackView = niagaraHeaderView.getWidgetStackView();
         if (inAllAppsMode || searchActive) {
             widgetsBox.setVisibility(View.GONE);
+            if (stackView != null) stackView.setVisibility(View.GONE);
             return;
         }
-        widgetHelper.populateWidgets(this, prefs, widgetsBox, theme, dpUnit, (widget, info) -> {
-            String label = info.loadLabel(getPackageManager());
-            showSingleChoiceDialog("微件设置 · " + label,
-                    new String[]{"紧凑高度 (96dp)", "标准高度 (136dp)", "宽展高度 (196dp)", "移除此微件"},
+        List<WidgetHostHelper.PinnedWidget> pinned = widgetHelper.getPinnedWidgets(prefs);
+        if (pinned.isEmpty()) {
+            if (stackView != null) stackView.setPages(null, 0);
+            widgetsBox.setVisibility(View.GONE);
+            applyOneHandedListPadding();
+            return;
+        }
+        widgetsBox.setVisibility(View.VISIBLE);
+        widgetHelper.populateWidgetStack(this, prefs, stackView, theme, dpUnit, (widget, info) -> {
+            String label = String.valueOf(info.loadLabel(getPackageManager()));
+            boolean frameless = prefs.getBoolean(WidgetHostHelper.K_WIDGET_FRAMELESS, true);
+            String framelessItem = frameless ? "切换卡片边框（当前：无框透明）" : "切换为无框透明（当前：卡片框）";
+            showSingleChoiceDialog("微件堆叠设置 · " + label,
+                    new String[]{"紧凑高度 (96dp)", "标准高度 (136dp)", "宽展高度 (196dp)",
+                            "前移一页（堆叠左移）", "后移一页（堆叠右移）", framelessItem, "移除此微件"},
                     1, w -> {
                         if (w == 0) widgetHelper.updateWidgetHeight(prefs, widget.id, 96);
                         else if (w == 1) widgetHelper.updateWidgetHeight(prefs, widget.id, 136);
                         else if (w == 2) widgetHelper.updateWidgetHeight(prefs, widget.id, 196);
-                        else if (w == 3) widgetHelper.removeWidget(prefs, widget.id);
+                        else if (w == 3) widgetHelper.moveWidget(prefs, widget.id, -1);
+                        else if (w == 4) widgetHelper.moveWidget(prefs, widget.id, 1);
+                        else if (w == 5) {
+                            prefs.edit().putBoolean(WidgetHostHelper.K_WIDGET_FRAMELESS, !frameless).apply();
+                        } else if (w == 6) {
+                            widgetHelper.removeWidget(prefs, widget.id);
+                        }
                         refreshHomeWidgets();
                     });
         });
@@ -2104,6 +2400,12 @@ public class MainActivity extends Activity {
                 List<String> favs = getStringList(K_FAVS);
                 favs.remove(app.idKey);
                 putStringList(K_FAVS, favs);
+                JSONArray folders = getFoldersArray();
+                HomeSlotStore.ensureFolderIds(folders);
+                List<String> slots = HomeSlotStore.loadSlots(prefs, favs, folders);
+                if (HomeSlotStore.removeSlot(slots, HomeSlotStore.makeAppSlot(app.idKey))) {
+                    HomeSlotStore.saveSlots(prefs, slots, true);
+                }
                 rebuildStreamRows();
                 Toast.makeText(MainActivity.this, "已隐藏，可在控制中心恢复", Toast.LENGTH_SHORT).show();
             }
@@ -2128,9 +2430,87 @@ public class MainActivity extends Activity {
             @Override public void deleteFolder(int folderIdx) {
                 JSONArray arr = getFoldersArray();
                 if (folderIdx >= 0 && folderIdx < arr.length()) {
+                    JSONObject fo = arr.optJSONObject(folderIdx);
+                    String fid = fo != null ? fo.optString("id", "") : "";
+                    if (widgetHelper != null) {
+                        if (!fid.isEmpty()) widgetHelper.removePopupWidget(prefs, "folder:" + fid);
+                        widgetHelper.removePopupWidget(prefs, "folder_idx:" + folderIdx);
+                    }
                     arr.remove(folderIdx);
+                    if (!fid.isEmpty()) {
+                        HomeSlotStore.ensureFolderIds(arr);
+                        List<String> slots = HomeSlotStore.loadSlots(prefs, getStringList(K_FAVS), arr);
+                        HomeSlotStore.removeSlot(slots, HomeSlotStore.makeFolderSlot(fid));
+                        HomeSlotStore.saveSlots(prefs, slots, true);
+                    }
                     saveFoldersArray(arr);
                 }
+            }
+            @Override public WidgetHostHelper.PinnedWidget getPopupWidget(String ownerKey) {
+                return widgetHelper != null ? widgetHelper.getPopupWidget(prefs, ownerKey) : null;
+            }
+            @Override public View createPopupWidgetView(WidgetHostHelper.PinnedWidget pw, int widthPx, Runnable onLongPress) {
+                if (widgetHelper == null || pw == null) return null;
+                int widthDp = Math.max(160, Math.round(widthPx / Math.max(1f, dpUnit)));
+                return widgetHelper.createWidgetView(MainActivity.this, pw, widthDp,
+                        prefs.getBoolean(WidgetHostHelper.K_WIDGET_FRAMELESS, true), theme, dpUnit,
+                        (w, info) -> { if (onLongPress != null) onLongPress.run(); });
+            }
+            @Override public void openBindPopupWidget(String ownerKey, String ownerLabel) {
+                showWidgetPickerForPopup(ownerKey, ownerLabel);
+            }
+            @Override public void openManagePopupWidget(String ownerKey, String ownerLabel, WidgetHostHelper.PinnedWidget pw) {
+                showManagePopupWidgetDialog(ownerKey, ownerLabel, pw);
+            }
+            @Override public void openFolderIconPicker(int folderIdx) {
+                promptFolderIconPicker(folderIdx);
+            }
+            @Override public void enterHomeReorderMode() {
+                MainActivity.this.enterHomeReorderMode();
+            }
+            @Override public void pinShortcutToHome(ShortcutInfo sc, AppEntry owner) {
+                if (sc == null || owner == null) return;
+                String token = HomeSlotStore.makeShortcutSlot(sc.getPackage(), sc.getId(), owner.userSerial);
+                pinnedShortcutMap.put(token, sc);
+                JSONArray folders = getFoldersArray();
+                HomeSlotStore.ensureFolderIds(folders);
+                List<String> slots = HomeSlotStore.loadSlots(prefs, getStringList(K_FAVS), folders);
+                boolean added = HomeSlotStore.addSlotIfAbsent(slots, token);
+                HomeSlotStore.saveSlots(prefs, slots, true);
+                inAllAppsMode = false;
+                updateFirstPageExtrasVisibility();
+                rebuildStreamRows();
+                Toast.makeText(MainActivity.this,
+                        added ? "已固定「" + sc.getShortLabel() + "」到首页" : "「" + sc.getShortLabel() + "」已在首页",
+                        Toast.LENGTH_SHORT).show();
+            }
+            @Override public void addShortcutToFolder(ShortcutInfo sc, AppEntry owner) {
+                if (sc == null || owner == null) return;
+                String token = HomeSlotStore.makeShortcutSlot(sc.getPackage(), sc.getId(), owner.userSerial);
+                pinnedShortcutMap.put(token, sc);
+                addShortcutTokenToFolder(token);
+            }
+            @Override public void removeShortcutFromHome(String scToken) {
+                JSONArray folders = getFoldersArray();
+                HomeSlotStore.ensureFolderIds(folders);
+                List<String> slots = HomeSlotStore.loadSlots(prefs, getStringList(K_FAVS), folders);
+                if (HomeSlotStore.removeSlot(slots, scToken)) {
+                    HomeSlotStore.saveSlots(prefs, slots, true);
+                    rebuildStreamRows();
+                    Toast.makeText(MainActivity.this, "已从首页移除快捷方式", Toast.LENGTH_SHORT).show();
+                }
+            }
+            @Override public void addShortcutTokenToFolder(String scToken) {
+                MainActivity.this.addShortcutTokenToFolder(scToken);
+            }
+            @Override public ShortcutInfo resolveShortcutToken(String scToken) {
+                return resolvePinnedShortcut(scToken);
+            }
+            @Override public AppEntry resolveShortcutOwner(String scToken) {
+                return MainActivity.this.resolveShortcutOwner(scToken);
+            }
+            @Override public void startShortcutToken(String scToken) {
+                MainActivity.this.startShortcutToken(scToken);
             }
         });
     }
@@ -2171,6 +2551,7 @@ public class MainActivity extends Activity {
             touchDownOnAppRow = false;
             touchDownInHeader = false;
             verticalPreludeDragging = false;
+            homeDraggingRow = -1;
             touchStartX = ev.getRawX();
             touchStartY = ev.getRawY();
 
@@ -2184,6 +2565,15 @@ public class MainActivity extends Activity {
                 int edgeGuard = (inAllAppsMode || searchActive) ? dp(48) : dp(38);
                 boolean inWaveEdge = (touchStartX > w - edgeGuard) || (touchStartX < edgeGuard);
 
+                if (homeReorderMode && homeReorderDonePill != null && homeReorderDonePill.getVisibility() == View.VISIBLE) {
+                    int[] pLoc = new int[2];
+                    homeReorderDonePill.getLocationOnScreen(pLoc);
+                    if (touchStartX >= pLoc[0] - dp(8) && touchStartX <= pLoc[0] + homeReorderDonePill.getWidth() + dp(8)
+                            && touchStartY >= pLoc[1] - dp(8) && touchStartY <= pLoc[1] + homeReorderDonePill.getHeight() + dp(8)) {
+                        return super.dispatchTouchEvent(ev);
+                    }
+                }
+
                 // 按在悬浮圆钮上时豁免列表拦截，确保点击与四向手势 100% 灵敏
                 if (coinButton != null && coinButton.getVisibility() == View.VISIBLE) {
                     int[] cLoc = new int[2];
@@ -2193,7 +2583,27 @@ public class MainActivity extends Activity {
                         return super.dispatchTouchEvent(ev);
                     }
                 }
-                if (!inWaveEdge && !searchActive) {
+                if (homeReorderMode) {
+                    int rawPos = streamListView.pointToPosition(
+                            (int) (touchStartX - loc[0]), (int) (touchStartY - loc[1]));
+                    int headerCount = streamListView.getHeaderViewsCount();
+                    if (rawPos != AdapterView.INVALID_POSITION && rawPos >= headerCount) {
+                        int pos = rawPos - headerCount;
+                        if (pos >= 0 && pos < streamRows.size()) {
+                            StreamRow row = streamRows.get(pos);
+                            View child = streamListView.getChildAt(rawPos - streamListView.getFirstVisiblePosition());
+                            if (row.slotToken != null && child != null && touchStartX > loc[0] + child.getWidth() - dp(64)) {
+                                homeDraggingRow = pos;
+                                homeDragAnchorY = touchStartY;
+                                streamListView.requestDisallowInterceptTouchEvent(true);
+                                child.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
+                                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                                streamAdapter.notifyDataSetChanged();
+                                return true;
+                            }
+                        }
+                    }
+                } else if (!inWaveEdge && !searchActive) {
                     int rawPos = streamListView.pointToPosition(
                             (int) (touchStartX - loc[0]), (int) (touchStartY - loc[1]));
                     int headerCount = streamListView.getHeaderViewsCount();
@@ -2203,14 +2613,15 @@ public class MainActivity extends Activity {
                         int pos = rawPos - headerCount;
                         if (pos >= 0 && pos < streamRows.size()) {
                             StreamRow row = streamRows.get(pos);
-                            if (row.app != null || row.type == StreamRow.TYPE_FOLDER) {
+                            if (row.app != null || row.type == StreamRow.TYPE_FOLDER
+                                    || row.type == StreamRow.TYPE_PINNED_SHORTCUT) {
                                 View child = streamListView.getChildAt(rawPos - streamListView.getFirstVisiblePosition());
                                 swipedRowPos = pos;
                                 swipedRowView = child;
                                 touchDownOnAppRow = true;
 
                                 // 精确识别应用行右侧大片空白区为桌面空白，支持双击熄屏
-                                if (row.app != null && child instanceof ViewGroup) {
+                                if (row.app != null && row.type != StreamRow.TYPE_PINNED_SHORTCUT && child instanceof ViewGroup) {
                                     ViewGroup vg = (ViewGroup) child;
                                     if (vg.getChildCount() > 0) {
                                         View content = vg.getChildAt(0);
@@ -2226,7 +2637,44 @@ public class MainActivity extends Activity {
                     }
                 }
             }
-        } else if (swipedRowPos >= 0) {
+        } else if (homeDraggingRow >= 0 && streamListView != null) {
+            if (action == MotionEvent.ACTION_MOVE) {
+                int headerCount = streamListView.getHeaderViewsCount();
+                int visIdx = (homeDraggingRow + headerCount) - streamListView.getFirstVisiblePosition();
+                View activeChild = (visIdx >= 0 && visIdx < streamListView.getChildCount())
+                        ? streamListView.getChildAt(visIdx) : null;
+                float stepPx = Math.max(dp(48), activeChild != null ? activeChild.getHeight() : dp(56));
+                float dy = ev.getRawY() - homeDragAnchorY;
+                if (dy > stepPx * 0.65f && homeDraggingRow + 1 < streamRows.size()
+                        && streamRows.get(homeDraggingRow + 1).slotToken != null) {
+                    swapHomeDragRows(homeDraggingRow, homeDraggingRow + 1);
+                    homeDraggingRow++;
+                    homeDragAnchorY += stepPx;
+                    getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK,
+                            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                } else if (dy < -stepPx * 0.65f && homeDraggingRow - 1 >= 0
+                        && streamRows.get(homeDraggingRow - 1).slotToken != null) {
+                    swapHomeDragRows(homeDraggingRow, homeDraggingRow - 1);
+                    homeDraggingRow--;
+                    homeDragAnchorY -= stepPx;
+                    getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK,
+                            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                }
+                visIdx = (homeDraggingRow + headerCount) - streamListView.getFirstVisiblePosition();
+                View curView = (visIdx >= 0 && visIdx < streamListView.getChildCount())
+                        ? streamListView.getChildAt(visIdx) : null;
+                if (curView != null) {
+                    float follow = Math.max(-stepPx * 0.45f, Math.min(stepPx * 0.45f, ev.getRawY() - homeDragAnchorY));
+                    curView.setTranslationY(follow);
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                homeDraggingRow = -1;
+                HomeSlotStore.saveSlots(prefs, homeSlots, true);
+                streamAdapter.notifyDataSetChanged();
+                return true;
+            }
+        } else if (!homeReorderMode && swipedRowPos >= 0) {
             StreamRow swipedRow = swipedRowPos < streamRows.size() ? streamRows.get(swipedRowPos) : null;
             // 1. 右滑统一触发 Pop-up（同时支持应用行与文件夹行）
             if (!(rowSwiping && !rightRowSwiping) && handleItemSwipeRight(swipedRowView, swipedRow, ev)) {
@@ -2329,12 +2777,28 @@ public class MainActivity extends Activity {
         return super.dispatchTouchEvent(ev);
     }
 
+    private void swapHomeDragRows(int fromPos, int toPos) {
+        if (fromPos < 0 || toPos < 0 || fromPos >= streamRows.size() || toPos >= streamRows.size()) return;
+        String fromTok = streamRows.get(fromPos).slotToken;
+        String toTok = streamRows.get(toPos).slotToken;
+        if (fromTok == null || toTok == null) return;
+        int si = homeSlots.indexOf(fromTok);
+        int ti = homeSlots.indexOf(toTok);
+        if (si >= 0 && ti >= 0) {
+            HomeSlotStore.moveSlot(homeSlots, si, ti);
+        }
+        Collections.swap(streamRows, fromPos, toPos);
+        streamAdapter.notifyDataSetChanged();
+    }
+
     /**
-     * 列表项右滑直达 Pop-up：支持应用行与文件夹行；dx > touchSlop 且 dx > |dy|*2.0 极角隔离。
+     * 列表项右滑直达 Pop-up：支持应用行、文件夹行与首页固定快捷方式行；dx > touchSlop 且 dx > |dy|*2.0 极角隔离。
      */
     private boolean handleItemSwipeRight(View itemView, StreamRow row, MotionEvent event) {
-        if (row == null || itemView == null) return false;
-        if (row.app == null && row.type != StreamRow.TYPE_FOLDER) return false;
+        if (homeReorderMode || row == null || itemView == null) return false;
+        if (row.app == null && row.type != StreamRow.TYPE_FOLDER && row.type != StreamRow.TYPE_PINNED_SHORTCUT) {
+            return false;
+        }
         int action = event.getActionMasked();
         float dx = event.getRawX() - touchStartX;
         float dy = event.getRawY() - touchStartY;
@@ -2376,6 +2840,8 @@ public class MainActivity extends Activity {
                 getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
                 if (row.type == StreamRow.TYPE_FOLDER) {
                     popupController.showFolderPopup(itemView, row.folderIdx, false);
+                } else if (row.type == StreamRow.TYPE_PINNED_SHORTCUT && row.slotToken != null) {
+                    popupController.showPinnedShortcutPopup(itemView, row.slotToken, row.shortcut, row.app);
                 } else {
                     popupController.showAppPopup(itemView, row.app, false);
                 }
@@ -2413,15 +2879,21 @@ public class MainActivity extends Activity {
 
     private void toggleFavoriteQuickly(AppEntry app) {
         List<String> favs = getStringList(K_FAVS);
+        JSONArray folders = getFoldersArray();
+        HomeSlotStore.ensureFolderIds(folders);
+        List<String> slots = HomeSlotStore.loadSlots(prefs, favs, folders);
+        String slotToken = HomeSlotStore.makeAppSlot(app.idKey);
         if (favs.contains(app.idKey)) {
             favs.remove(app.idKey);
-            putStringList(K_FAVS, favs);
+            HomeSlotStore.removeSlot(slots, slotToken);
             Toast.makeText(this, "已移出常用应用：" + app.label, Toast.LENGTH_SHORT).show();
         } else {
             favs.add(app.idKey);
-            putStringList(K_FAVS, favs);
+            HomeSlotStore.addSlotIfAbsent(slots, slotToken);
             Toast.makeText(this, "已加入第一页常用应用：" + app.label, Toast.LENGTH_SHORT).show();
         }
+        putStringList(K_FAVS, favs);
+        HomeSlotStore.saveSlots(prefs, slots, true);
         rebuildStreamRows();
     }
 
@@ -2998,33 +3470,54 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    private List<String> computeSurfacedUnreadKeys() {
-        Set<String> hiddenSet = new HashSet<>(getStringList(K_HIDDEN));
-        Map<String, AppEntry> byKey = appByKeyMap;
-        Set<String> homeKeys = new HashSet<>();
-        Set<String> homeScopes = new HashSet<>();
-        for (String fk : getStringList(K_FAVS)) {
-            if (hiddenSet.contains(fk)) continue;
-            AppEntry a = byKey.get(fk);
-            if (a != null) {
-                homeKeys.add(a.idKey);
-                if (a.component != null) homeScopes.add(a.component.getPackageName() + "#" + a.userSerial);
-            }
-        }
-        JSONArray folders = getFoldersArray();
-        for (int i = 0; i < folders.length(); i++) {
-            JSONObject fo = folders.optJSONObject(i);
-            JSONArray apps = fo != null ? fo.optJSONArray("apps") : null;
-            if (apps == null) continue;
-            for (int j = 0; j < apps.length(); j++) {
-                String k = apps.optString(j);
-                AppEntry ma = byKey.get(k);
-                if (ma != null) {
-                    homeKeys.add(ma.idKey);
-                    if (ma.component != null) homeScopes.add(ma.component.getPackageName() + "#" + ma.userSerial);
+    private void collectHomeKeysAndScopes(Set<String> hiddenSet, Map<String, AppEntry> byKey,
+                                          List<String> slots, JSONArray folders,
+                                          Set<String> homeKeys, Set<String> homeScopes) {
+        for (String slot : slots) {
+            if (HomeSlotStore.isAppSlot(slot)) {
+                String fk = HomeSlotStore.unwrapAppKey(slot);
+                if (hiddenSet.contains(fk)) continue;
+                AppEntry a = byKey.get(fk);
+                if (a != null) {
+                    homeKeys.add(a.idKey);
+                    if (a.component != null) homeScopes.add(a.component.getPackageName() + "#" + a.userSerial);
+                }
+            } else if (HomeSlotStore.isFolderSlot(slot)) {
+                int fi = HomeSlotStore.findFolderIndexById(folders, HomeSlotStore.unwrapFolderId(slot));
+                JSONObject fo = fi >= 0 ? folders.optJSONObject(fi) : null;
+                JSONArray apps = fo != null ? fo.optJSONArray("apps") : null;
+                if (apps != null) {
+                    for (int j = 0; j < apps.length(); j++) {
+                        String entry = apps.optString(j, "");
+                        AppEntry ma = HomeSlotStore.isShortcutSlot(entry)
+                                ? resolveShortcutOwner(entry) : byKey.get(entry);
+                        if (ma != null) {
+                            homeKeys.add(ma.idKey);
+                            if (ma.component != null) homeScopes.add(ma.component.getPackageName() + "#" + ma.userSerial);
+                        }
+                    }
+                }
+            } else if (HomeSlotStore.isShortcutSlot(slot)) {
+                AppEntry owner = resolveShortcutOwner(slot);
+                if (owner != null) {
+                    homeKeys.add(owner.idKey);
+                    if (owner.component != null) {
+                        homeScopes.add(owner.component.getPackageName() + "#" + owner.userSerial);
+                    }
                 }
             }
         }
+    }
+
+    private List<String> computeSurfacedUnreadKeys() {
+        Set<String> hiddenSet = new HashSet<>(getStringList(K_HIDDEN));
+        Map<String, AppEntry> byKey = appByKeyMap;
+        JSONArray folders = getFoldersArray();
+        HomeSlotStore.ensureFolderIds(folders);
+        List<String> slots = HomeSlotStore.loadSlots(prefs, getStringList(K_FAVS), folders);
+        Set<String> homeKeys = new HashSet<>();
+        Set<String> homeScopes = new HashSet<>();
+        collectHomeKeysAndScopes(hiddenSet, byKey, slots, folders, homeKeys, homeScopes);
         List<AppEntry> apps = computeSurfacedUnreadApps(hiddenSet, byKey, homeKeys, homeScopes);
         if (apps.isEmpty()) return Collections.emptyList();
         List<String> keys = new ArrayList<>(apps.size());
@@ -3162,50 +3655,67 @@ public class MainActivity extends Activity {
         syncWaveBarSymbolsAndData(hiddenSet);
 
         if (!inAllAppsMode && !searchActive) {
-            // 首页主态：常用应用流 + 原生文件夹行 + 动态未读通知浮现区
+            // 首页主态：统一混排流（常用应用 / 原生文件夹 / 固定快捷方式 自由穿插）+ 动态未读通知浮现区
             List<String> favs = getStringList(K_FAVS);
             if (favs.isEmpty()) {
                 autoPopulateInitialFavoritesIfEmpty();
                 favs = getStringList(K_FAVS);
             }
+            JSONArray folders = getFoldersArray();
+            if (HomeSlotStore.ensureFolderIds(folders)) {
+                cachedFoldersArray = folders;
+                prefs.edit().putString(K_FOLDERS, folders.toString()).apply();
+            }
+            List<String> slots = HomeSlotStore.loadSlots(prefs, favs, folders);
+            homeSlots.clear();
+            homeSlots.addAll(slots);
+
             Set<String> homeKeys = new HashSet<>();
             Set<String> homeScopes = new HashSet<>();
-            for (String fk : favs) {
-                if (hiddenSet.contains(fk)) continue;
-                AppEntry a = byKey.get(fk);
-                if (a != null) {
-                    streamRows.add(new StreamRow(StreamRow.TYPE_FAV_APP, null, a));
-                    homeKeys.add(a.idKey);
-                    if (a.component != null) homeScopes.add(a.component.getPackageName() + "#" + a.userSerial);
-                }
-            }
-            JSONArray folders = getFoldersArray();
-            for (int i = 0; i < folders.length(); i++) {
-                JSONObject fo = folders.optJSONObject(i);
-                if (fo != null) {
-                    streamRows.add(new StreamRow(StreamRow.TYPE_FOLDER, fo.optString("name", "文件夹"), null, i));
-                    JSONArray fApps = fo.optJSONArray("apps");
-                    if (fApps != null) {
-                        for (int j = 0; j < fApps.length(); j++) {
-                            AppEntry ma = byKey.get(fApps.optString(j));
-                            if (ma != null) {
-                                homeKeys.add(ma.idKey);
-                                if (ma.component != null) homeScopes.add(ma.component.getPackageName() + "#" + ma.userSerial);
-                            }
-                        }
+            collectHomeKeysAndScopes(hiddenSet, byKey, slots, folders, homeKeys, homeScopes);
+
+            for (String slot : slots) {
+                if (HomeSlotStore.isAppSlot(slot)) {
+                    String fk = HomeSlotStore.unwrapAppKey(slot);
+                    if (hiddenSet.contains(fk)) continue;
+                    AppEntry a = byKey.get(fk);
+                    if (a != null) {
+                        streamRows.add(new StreamRow(StreamRow.TYPE_FAV_APP, null, a, -1, null, slot));
+                    }
+                } else if (HomeSlotStore.isFolderSlot(slot)) {
+                    String fid = HomeSlotStore.unwrapFolderId(slot);
+                    int fi = HomeSlotStore.findFolderIndexById(folders, fid);
+                    JSONObject fo = fi >= 0 ? folders.optJSONObject(fi) : null;
+                    if (fo != null) {
+                        streamRows.add(new StreamRow(StreamRow.TYPE_FOLDER, fo.optString("name", "文件夹"),
+                                null, fi, null, slot));
+                    }
+                } else if (HomeSlotStore.isShortcutSlot(slot)) {
+                    ShortcutInfo sc = resolvePinnedShortcut(slot);
+                    AppEntry owner = resolveShortcutOwner(slot);
+                    String[] parts = HomeSlotStore.parseShortcutToken(slot);
+                    String label = (sc != null && sc.getShortLabel() != null)
+                            ? sc.getShortLabel().toString()
+                            : (parts != null ? parts[1] : "快捷方式");
+                    if (sc != null || owner != null) {
+                        streamRows.add(new StreamRow(StreamRow.TYPE_PINNED_SHORTCUT, label, owner, -1, sc, slot));
                     }
                 }
             }
 
-            List<AppEntry> surfaced = computeSurfacedUnreadApps(hiddenSet, byKey, homeKeys, homeScopes);
-            if (!surfaced.isEmpty()) {
-                List<String> sKeys = new ArrayList<>(surfaced.size());
-                streamRows.add(new StreamRow(StreamRow.TYPE_SURFACED_DIVIDER, null, null));
-                for (AppEntry sa : surfaced) {
-                    sKeys.add(sa.idKey);
-                    streamRows.add(new StreamRow(StreamRow.TYPE_FAV_APP, null, sa));
+            if (!homeReorderMode) {
+                List<AppEntry> surfaced = computeSurfacedUnreadApps(hiddenSet, byKey, homeKeys, homeScopes);
+                if (!surfaced.isEmpty()) {
+                    List<String> sKeys = new ArrayList<>(surfaced.size());
+                    streamRows.add(new StreamRow(StreamRow.TYPE_SURFACED_DIVIDER, null, null));
+                    for (AppEntry sa : surfaced) {
+                        sKeys.add(sa.idKey);
+                        streamRows.add(new StreamRow(StreamRow.TYPE_FAV_APP, null, sa));
+                    }
+                    lastSurfacedKeys = sKeys;
+                } else {
+                    lastSurfacedKeys = Collections.emptyList();
                 }
-                lastSurfacedKeys = sKeys;
             } else {
                 lastSurfacedKeys = Collections.emptyList();
             }
@@ -3370,10 +3880,12 @@ public class MainActivity extends Activity {
         LinearLayout cardRow;
         TextView gutterView;
         ImageView iconView;
+        LinearLayout textCol;
         TextView titleView;
         TextView subNotifView;
         View popupIndicator;
         View unreadBadge;
+        TextView dragHandle;
     }
 
     private static final class FolderRowHolder {
@@ -3381,6 +3893,14 @@ public class MainActivity extends Activity {
         TextView t1;
         TextView t2;
         View dot;
+        TextView dragHandle;
+    }
+
+    private static final class ShortcutRowHolder {
+        ImageView iv;
+        TextView t1;
+        TextView t2;
+        TextView dragHandle;
     }
 
     final class StreamAdapter extends BaseAdapter {
@@ -3549,6 +4069,95 @@ public class MainActivity extends Activity {
                 return rowView;
             }
 
+            if (row.type == StreamRow.TYPE_PINNED_SHORTCUT) {
+                LinearLayout rowView = convertView instanceof LinearLayout
+                        && "pinned_sc_row".equals(convertView.getTag(R.id.tag_row_type))
+                        ? (LinearLayout) convertView : null;
+                ShortcutRowHolder sh;
+                if (rowView == null) {
+                    rowView = new LinearLayout(MainActivity.this);
+                    rowView.setTag("pinned_sc_row");
+                    rowView.setTag(R.id.tag_row_type, "pinned_sc_row");
+                    rowView.setOrientation(LinearLayout.HORIZONTAL);
+                    rowView.setGravity(Gravity.CENTER_VERTICAL);
+
+                    sh = new ShortcutRowHolder();
+                    sh.iv = new ImageView(MainActivity.this);
+                    LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(40), dp(40));
+                    ilp.rightMargin = dp(15);
+                    rowView.addView(sh.iv, ilp);
+
+                    LinearLayout col = new LinearLayout(MainActivity.this);
+                    col.setOrientation(LinearLayout.VERTICAL);
+                    sh.t1 = new TextView(MainActivity.this);
+                    sh.t1.setSingleLine(true);
+                    sh.t1.setEllipsize(TextUtils.TruncateAt.END);
+                    sh.t1.setShadowLayer(theme.isLight ? dp(1.0f) : dp(2.2f), 0f, dp(0.6f),
+                            theme.isLight ? 0x20FFFFFF : 0x48000000);
+                    sh.t2 = new TextView(MainActivity.this);
+                    sh.t2.setSingleLine(true);
+                    sh.t2.setEllipsize(TextUtils.TruncateAt.END);
+                    col.addView(sh.t1);
+                    col.addView(sh.t2);
+                    rowView.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    sh.dragHandle = makeText("≡", 18f, theme.accent, true);
+                    sh.dragHandle.setGravity(Gravity.CENTER);
+                    rowView.addView(sh.dragHandle, new LinearLayout.LayoutParams(dp(38), dp(36)));
+                    rowView.setTag(R.id.tag_row_holder, sh);
+                } else {
+                    sh = (ShortcutRowHolder) rowView.getTag(R.id.tag_row_holder);
+                }
+
+                boolean showIcons = cachedShowIcons;
+                sh.iv.setVisibility(showIcons ? View.VISIBLE : View.GONE);
+                if (showIcons) {
+                    Drawable sd = getPinnedShortcutDrawable(row.slotToken, row.shortcut, row.app);
+                    sh.iv.setImageDrawable(sd);
+                }
+                sh.t1.setText(row.text != null ? row.text : "快捷方式");
+                sh.t1.setTextColor(theme.textPrimary);
+                sh.t1.setTypeface(typeface);
+                sh.t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(15.5f));
+                sh.t2.setText(row.app != null ? (row.app.label + " · 固定快捷方式") : "固定快捷方式");
+                sh.t2.setTextColor(theme.textSecondary);
+                sh.t2.setTypeface(typeface);
+                sh.t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.4f));
+                sh.t2.setVisibility(View.VISIBLE);
+
+                boolean canDrag = homeReorderMode && row.slotToken != null;
+                sh.dragHandle.setVisibility(canDrag ? View.VISIBLE : View.GONE);
+                rowView.setAlpha(homeDraggingRow == position ? 0.85f : 1f);
+                rowView.setScaleX(homeDraggingRow == position ? 1.02f : 1f);
+                rowView.setScaleY(homeDraggingRow == position ? 1.02f : 1f);
+
+                float mul = cachedRowSpacingMul;
+                int vPad = dp(8.5f * mul);
+                rowView.setPadding(dp(2), vPad, dp(12), vPad);
+                if (cachedFavCards) {
+                    rowView.setBackground(cachedFavCardNormal);
+                    rowView.setPadding(dp(10), dp(6.5f * mul), dp(14), dp(6.5f * mul));
+                } else {
+                    rowView.setBackground(null);
+                }
+                final String tok = row.slotToken;
+                final ShortcutInfo fSc = row.shortcut;
+                final AppEntry fOwner = row.app;
+                rowView.setOnClickListener(v -> {
+                    if (homeReorderMode) return;
+                    if (tok != null) startShortcutToken(tok);
+                });
+                rowView.setOnLongClickListener(v -> {
+                    if (homeReorderMode) return true;
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    if (popupController != null && tok != null) {
+                        popupController.showPinnedShortcutPopup(v, tok, fSc, fOwner);
+                    }
+                    return true;
+                });
+                return rowView;
+            }
+
             if (row.type == StreamRow.TYPE_FOLDER) {
                 LinearLayout rowView = convertView instanceof LinearLayout && "folder_row".equals(convertView.getTag(R.id.tag_row_type))
                         ? (LinearLayout) convertView : null;
@@ -3587,6 +4196,10 @@ public class MainActivity extends Activity {
                     LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(7), dp(7));
                     dlp.leftMargin = dp(8);
                     rowView.addView(fh.dot, dlp);
+
+                    fh.dragHandle = makeText("≡", 18f, theme.accent, true);
+                    fh.dragHandle.setGravity(Gravity.CENTER);
+                    rowView.addView(fh.dragHandle, new LinearLayout.LayoutParams(dp(38), dp(36)));
                     rowView.setTag(R.id.tag_row_holder, fh);
                 } else {
                     fh = (FolderRowHolder) rowView.getTag(R.id.tag_row_holder);
@@ -3595,6 +4208,7 @@ public class MainActivity extends Activity {
                 JSONObject fo = getFoldersArray().optJSONObject(row.folderIdx);
                 JSONArray appsArr = fo != null ? fo.optJSONArray("apps") : null;
                 boolean tapLaunchFirst = fo != null && fo.optBoolean("tapLaunchFirst", false);
+                int iconStyle = fo != null ? fo.optInt("iconStyle", 0) : 0;
                 List<Drawable> memberIcons = new ArrayList<>();
                 AppEntry firstValidApp = null;
                 boolean anyUnread = false;
@@ -3602,10 +4216,16 @@ public class MainActivity extends Activity {
                 AppEntry newestMemberApp = null;
                 int cnt = appsArr != null ? appsArr.length() : 0;
                 for (int i = 0; i < cnt; i++) {
-                    AppEntry ma = findAppByKey(appsArr.optString(i));
+                    String itemTok = appsArr.optString(i, "");
+                    AppEntry ma = HomeSlotStore.isShortcutSlot(itemTok)
+                            ? resolveShortcutOwner(itemTok) : findAppByKey(itemTok);
+                    if (HomeSlotStore.isShortcutSlot(itemTok) && memberIcons.size() < 4) {
+                        Drawable sd = getPinnedShortcutDrawable(itemTok, resolvePinnedShortcut(itemTok), ma);
+                        if (sd != null) memberIcons.add(sd);
+                    }
                     if (ma != null) {
-                        if (firstValidApp == null) firstValidApp = ma;
-                        if (memberIcons.size() < 4) {
+                        if (firstValidApp == null && !HomeSlotStore.isShortcutSlot(itemTok)) firstValidApp = ma;
+                        if (!HomeSlotStore.isShortcutSlot(itemTok) && memberIcons.size() < 4) {
                             Drawable d = getShapedIcon(ma);
                             if (d != null) memberIcons.add(d);
                         }
@@ -3629,14 +4249,16 @@ public class MainActivity extends Activity {
                 if (showIcons) {
                     StringBuilder fk = new StringBuilder();
                     fk.append(theme.isLight ? 'L' : 'D').append(':').append(cachedIconShape)
-                            .append(':').append(cachedIconPack).append(':').append(row.folderIdx);
+                            .append(':').append(cachedIconPack).append(':').append(row.folderIdx)
+                            .append(':').append(iconStyle);
                     for (int i = 0; i < Math.min(4, cnt); i++) {
                         fk.append('|').append(appsArr.optString(i));
                     }
                     String cacheKey = fk.toString();
                     Drawable cachedFolder = folderIconCache.get(cacheKey);
                     if (cachedFolder == null) {
-                        cachedFolder = IconPackManager.createFolderIcon(MainActivity.this, memberIcons, Math.max(88, dp(44)), theme);
+                        cachedFolder = IconPackManager.createStyledFolderIcon(
+                                MainActivity.this, memberIcons, iconStyle, Math.max(88, dp(44)), theme);
                         folderIconCache.put(cacheKey, cachedFolder);
                     }
                     fh.iv.setImageDrawable(cachedFolder);
@@ -3664,7 +4286,11 @@ public class MainActivity extends Activity {
                 }
                 fh.t2.setTypeface(typeface);
                 fh.t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.6f));
-                fh.dot.setVisibility((anyUnread && !hasNotifPreview) ? View.VISIBLE : View.GONE);
+                fh.dot.setVisibility((!homeReorderMode && anyUnread && !hasNotifPreview) ? View.VISIBLE : View.GONE);
+                fh.dragHandle.setVisibility(homeReorderMode && row.slotToken != null ? View.VISIBLE : View.GONE);
+                rowView.setAlpha(homeDraggingRow == position ? 0.85f : 1f);
+                rowView.setScaleX(homeDraggingRow == position ? 1.02f : 1f);
+                rowView.setScaleY(homeDraggingRow == position ? 1.02f : 1f);
 
                 float mul = cachedRowSpacingMul;
                 int vPad = dp(8.5f * mul);
@@ -3679,6 +4305,7 @@ public class MainActivity extends Activity {
                 final AppEntry fFirst = firstValidApp;
                 final boolean fTapFirst = tapLaunchFirst;
                 rowView.setOnClickListener(v -> {
+                    if (homeReorderMode) return;
                     if (fTapFirst && fFirst != null) {
                         launchApp(fFirst, v);
                     } else if (popupController != null) {
@@ -3686,6 +4313,7 @@ public class MainActivity extends Activity {
                     }
                 });
                 rowView.setOnLongClickListener(v -> {
+                    if (homeReorderMode) return true;
                     v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     if (popupController != null) popupController.showFolderPopup(v, fIdx, true);
                     return true;
@@ -3728,8 +4356,8 @@ public class MainActivity extends Activity {
                 h.gutterView.setTypeface(typefaceBold);
 
                 h.iconView = new ImageView(MainActivity.this);
-                LinearLayout textCol = new LinearLayout(MainActivity.this);
-                textCol.setOrientation(LinearLayout.VERTICAL);
+                h.textCol = new LinearLayout(MainActivity.this);
+                h.textCol.setOrientation(LinearLayout.VERTICAL);
 
                 h.titleView = new TextView(MainActivity.this);
                 h.titleView.setMaxLines(2);
@@ -3746,8 +4374,8 @@ public class MainActivity extends Activity {
                 h.subNotifView.setHorizontallyScrolling(false);
                 h.subNotifView.setEllipsize(TextUtils.TruncateAt.END);
 
-                textCol.addView(h.titleView);
-                textCol.addView(h.subNotifView);
+                h.textCol.addView(h.titleView);
+                h.textCol.addView(h.subNotifView);
 
                 h.popupIndicator = new PopupChevronView(MainActivity.this, theme.textSecondary, dpUnit);
                 LinearLayout.LayoutParams chevLp = new LinearLayout.LayoutParams(dp(10), dp(12));
@@ -3759,15 +4387,20 @@ public class MainActivity extends Activity {
                 dotBg.setColor(theme.accent);
                 h.unreadBadge.setBackground(dotBg);
 
+                h.dragHandle = makeText("≡", 18f, theme.accent, true);
+                h.dragHandle.setGravity(Gravity.CENTER);
+                h.dragHandle.setVisibility(View.GONE);
+
                 h.cardRow.addView(h.gutterView, new LinearLayout.LayoutParams(
                         dp(26), ViewGroup.LayoutParams.WRAP_CONTENT));
                 h.cardRow.addView(h.iconView);
-                h.cardRow.addView(textCol, new LinearLayout.LayoutParams(
+                h.cardRow.addView(h.textCol, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 h.cardRow.addView(h.popupIndicator, chevLp);
                 LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
                 dotLp.leftMargin = dp(8);
                 h.cardRow.addView(h.unreadBadge, dotLp);
+                h.cardRow.addView(h.dragHandle, new LinearLayout.LayoutParams(dp(38), dp(36)));
 
                 final LinearLayout rowAnchor = outerWrap;
                 final ImageView rowIconRef = h.iconView;
@@ -3783,6 +4416,7 @@ public class MainActivity extends Activity {
                     return false;
                 });
                 h.cardRow.setOnClickListener(v -> {
+                    if (homeReorderMode) return;
                     if (isWaveScrubbing || (SystemClock.uptimeMillis() - lastWaveReleaseMs) < 220L) {
                         return;
                     }
@@ -3792,7 +4426,7 @@ public class MainActivity extends Activity {
                     openAppOrNotificationTarget((AppEntry) tag, anchorSrc, true);
                 });
                 h.cardRow.setOnLongClickListener(v -> {
-                    if (isWaveScrubbing) return true;
+                    if (homeReorderMode || isWaveScrubbing) return true;
                     Object tag = v.getTag();
                     if (!(tag instanceof AppEntry)) return true;
                     v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
@@ -3884,9 +4518,31 @@ public class MainActivity extends Activity {
             }
 
             // 已挂载 App Pop-up 子应用的首页行展示极克制微弱指示小箭头
-            h.popupIndicator.setVisibility(hasPopupChildren ? View.VISIBLE : View.GONE);
+            h.popupIndicator.setVisibility(!homeReorderMode && hasPopupChildren ? View.VISIBLE : View.GONE);
             // 已有内联通知摘要时不再重复叠加圆点，保持原生 Niagara 视觉克制
-            h.unreadBadge.setVisibility((hasUnread && !hasNotif) ? View.VISIBLE : View.GONE);
+            h.unreadBadge.setVisibility((!homeReorderMode && hasUnread && !hasNotif) ? View.VISIBLE : View.GONE);
+
+            boolean canDragApp = homeReorderMode && row.slotToken != null;
+            h.dragHandle.setVisibility(canDragApp ? View.VISIBLE : View.GONE);
+            ViewGroup.LayoutParams cardLp = h.cardRow.getLayoutParams();
+            int targetCardW = canDragApp ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (cardLp.width != targetCardW) {
+                cardLp.width = targetCardW;
+                h.cardRow.setLayoutParams(cardLp);
+            }
+            LinearLayout.LayoutParams tLp = (LinearLayout.LayoutParams) h.textCol.getLayoutParams();
+            int targetTextW = canDragApp ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
+            float targetTextWeight = canDragApp ? 1f : 0f;
+            if (tLp.width != targetTextW || tLp.weight != targetTextWeight) {
+                tLp.width = targetTextW;
+                tLp.weight = targetTextWeight;
+                h.textCol.setLayoutParams(tLp);
+            }
+            if (!isDimmed) {
+                outerWrap.setAlpha(homeDraggingRow == position ? 0.85f : 1.0f);
+            }
+            outerWrap.setScaleX(homeDraggingRow == position ? 1.02f : 1f);
+            outerWrap.setScaleY(homeDraggingRow == position ? 1.02f : 1f);
 
             float mul = cachedRowSpacingMul;
             if (useFavCards) {
@@ -4718,8 +5374,12 @@ public class MainActivity extends Activity {
                 return DENSITY_NAMES[idx];
             }
             @Override public String getCurrentCoinActionName() {
-                int idx = Math.max(0, Math.min(COIN_ACTIONS.length - 1, prefs.getInt(K_COIN_TAP_ACTION, 1)));
-                return COIN_ACTIONS[idx];
+                return formatCoinActionName(prefs.getInt(K_COIN_TAP_ACTION, COIN_ACT_SEARCH),
+                        prefs.getString(K_COIN_TAP_TARGET, ""), false);
+            }
+            @Override public String getCurrentCoinUpActionName() {
+                return formatCoinActionName(prefs.getInt(K_COIN_UP_ACTION, -1),
+                        prefs.getString(K_COIN_UP_TARGET, ""), true);
             }
             @Override public String getCurrentClockStyleName() {
                 int idx = Math.max(0, Math.min(NiagaraHeaderView.CLOCK_STYLE_NAMES.length - 1,
@@ -4735,6 +5395,7 @@ public class MainActivity extends Activity {
             @Override public void showDeviceStatus() { showDeviceStatusDialog(); }
             @Override public void showPickFavorites() { showPickFavoritesDialog(); }
             @Override public void showReorderFavorites() { showReorderFavoritesDialog(); }
+            @Override public void startHomeInPlaceReorder() { enterHomeReorderMode(); }
             @Override public void applyThemePreset(int styleIdx) { applyWallpaperAndThemePreset(styleIdx); }
             @Override public void pickGalleryWallpaper() {
                 Intent pick = new Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
@@ -4799,7 +5460,12 @@ public class MainActivity extends Activity {
                 }
             }
             @Override public void openWidgetManager() { showWidgetManagerDialog(); }
+            @Override public void onWidgetFramelessChanged(boolean frameless) {
+                prefs.edit().putBoolean(WidgetHostHelper.K_WIDGET_FRAMELESS, frameless).apply();
+                refreshHomeWidgets();
+            }
             @Override public void showCoinActionPicker() { showCoinActionPickerDialog(); }
+            @Override public void showCoinUpActionPicker() { showCoinUpActionPickerDialog(); }
             @Override public void showFontPicker() {
                 final int curFont = prefs.getInt(K_FONT_IDX, 1);
                 showSingleChoiceDialog("选择字体风格", FONT_NAMES, curFont, idx -> {
@@ -5022,59 +5688,405 @@ public class MainActivity extends Activity {
         final Dialog[] holder = new Dialog[1];
         final Runnable dismiss = () -> { if (holder[0] != null) holder[0].dismiss(); };
 
-        box.addView(makeText("首页原生桌面微件 (Widgets)", 18f, theme.textPrimary, true));
-        TextView tip = makeText("可添加系统时钟、天气、便签、待办等原生小组件到首页顶部，长按微件可调高度或移除。", 12.2f, theme.textSecondary, false);
+        box.addView(makeText("桌面微件中心 (Widget Stack)", 18f, theme.textPrimary, true));
+        TextView tip = makeText("支持首页多微件横滑堆叠（最多 4 个）与无边框透明融入，或为任意应用/文件夹绑定专属 Pop-up 微件。", 12.2f, theme.textSecondary, false);
         tip.setPadding(0, dp(3), 0, dp(10));
         box.addView(tip);
 
-        List<WidgetHostHelper.PinnedWidget> pinned = widgetHelper.getPinnedWidgets(prefs);
+        final List<WidgetHostHelper.PinnedWidget> pinned = widgetHelper.getPinnedWidgets(prefs);
         if (!pinned.isEmpty()) {
-            addSheetSectionHeader(box, "已添加到首页 (" + pinned.size() + ")");
-            List<TextView> remBtns = new ArrayList<>();
-            for (final WidgetHostHelper.PinnedWidget pw : pinned) {
-                remBtns.add(makeSheetButton("移除微件 #" + pw.id + " (" + pw.heightDp + "dp)", () -> {
+            addSheetSectionHeader(box, "首页微件堆叠 (" + pinned.size() + "/" + WidgetHostHelper.MAX_STACK_WIDGETS + ")");
+            for (int i = 0; i < pinned.size(); i++) {
+                final int pos = i;
+                final WidgetHostHelper.PinnedWidget pw = pinned.get(i);
+                AppWidgetProviderInfo info = widgetHelper.getInfo(pw.id);
+                String wName = info != null ? String.valueOf(info.loadLabel(getPackageManager())) : ("微件 #" + pw.id);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(theme.sheetTileCard(dpUnit, 14));
+                row.setPadding(dp(12), dp(9), dp(8), dp(9));
+
+                TextView tv = makeText((pos + 1) + ". " + wName + " (" + pw.heightDp + "dp)",
+                        13.5f, theme.textPrimary, true);
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+                tv.setOnClickListener(v -> {
+                    dismiss.run();
+                    showSingleChoiceDialog("调整「" + wName + "」高度",
+                            new String[]{"紧凑 (96dp)", "标准 (136dp)", "宽展 (196dp)"}, 1, w -> {
+                                int h = w == 0 ? 96 : (w == 2 ? 196 : 136);
+                                widgetHelper.updateWidgetHeight(prefs, pw.id, h);
+                                refreshHomeWidgets();
+                            });
+                });
+                row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                if (pos > 0) {
+                    TextView up = makeSheetButton("↑", () -> {
+                        widgetHelper.moveWidget(prefs, pw.id, -1);
+                        refreshHomeWidgets();
+                        dismiss.run();
+                        showWidgetManagerDialog();
+                    });
+                    up.setPadding(dp(10), dp(6), dp(10), dp(6));
+                    row.addView(up);
+                }
+                if (pos < pinned.size() - 1) {
+                    TextView dn = makeSheetButton("↓", () -> {
+                        widgetHelper.moveWidget(prefs, pw.id, 1);
+                        refreshHomeWidgets();
+                        dismiss.run();
+                        showWidgetManagerDialog();
+                    });
+                    dn.setPadding(dp(10), dp(6), dp(10), dp(6));
+                    row.addView(dn);
+                }
+                TextView del = makeSheetButton("✕", () -> {
                     widgetHelper.removeWidget(prefs, pw.id);
                     refreshHomeWidgets();
                     dismiss.run();
                     showWidgetManagerDialog();
-                }));
+                });
+                del.setPadding(dp(10), dp(6), dp(10), dp(6));
+                row.addView(del);
+
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = dp(6);
+                box.addView(row, rlp);
             }
-            addGridButtons(box, remBtns, 1);
         }
 
-        addSheetSectionHeader(box, "选择要添加的系统微件");
-        final List<AppWidgetProviderInfo> providers = widgetHelper.getAllProviders();
-        final PackageManager pm = getPackageManager();
-        List<TextView> pBtns = new ArrayList<>();
-        int cap = 0;
-        for (final AppWidgetProviderInfo info : providers) {
-            if (info == null || info.provider == null) continue;
-            CharSequence lb = info.loadLabel(pm);
-            String title = (lb != null && lb.length() > 0) ? lb.toString().trim() : info.provider.getShortClassName();
-            pBtns.add(makeSheetButton(title, () -> {
-                dismiss.run();
-                widgetHelper.requestAddWidget(MainActivity.this, prefs, info, () -> {
+        addSheetSectionHeader(box, "添加系统微件");
+        final boolean[] targetPopup = {false};
+        final TextView stackModeBtn = makeSheetButton("添加到首页堆叠", null);
+        final TextView popupModeBtn = makeSheetButton("绑定到应用 Pop-up", null);
+        Runnable syncModeBtns = () -> {
+            stackModeBtn.setBackground(targetPopup[0] ? theme.sheetTileCard(dpUnit, 14) : theme.accentGlowPill(dpUnit, 14));
+            stackModeBtn.setTextColor(targetPopup[0] ? theme.textPrimary : theme.accent);
+            popupModeBtn.setBackground(targetPopup[0] ? theme.accentGlowPill(dpUnit, 14) : theme.sheetTileCard(dpUnit, 14));
+            popupModeBtn.setTextColor(targetPopup[0] ? theme.accent : theme.textPrimary);
+        };
+        stackModeBtn.setOnClickListener(v -> { targetPopup[0] = false; syncModeBtns.run(); });
+        popupModeBtn.setOnClickListener(v -> { targetPopup[0] = true; syncModeBtns.run(); });
+        syncModeBtns.run();
+        List<TextView> modeRow = new ArrayList<>();
+        modeRow.add(stackModeBtn);
+        modeRow.add(popupModeBtn);
+        addGridButtons(box, modeRow, 2);
+
+        TextView browseBtn = makeSheetButton("浏览并搜索全部系统微件（按应用分组） →", () -> {
+            dismiss.run();
+            if (targetPopup[0]) {
+                pickSingleAppForBinding("选择要绑定 Pop-up 微件的应用", app ->
+                        showWidgetPickerForPopup(app.idKey, app.label));
+            } else {
+                openWidgetProviderPickerDialog("添加微件到首页堆叠", null, () -> {
                     refreshHomeWidgets();
-                    Toast.makeText(MainActivity.this, "已添加微件到首页顶部", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "已添加微件到首页堆叠", Toast.LENGTH_SHORT).show();
                 });
-            }));
-            if (++cap >= 36) break;
-        }
-        if (pBtns.isEmpty()) {
-            box.addView(makeText("当前设备未发现可用的第三方桌面微件", 13f, theme.textSecondary, false));
-        } else {
-            addGridButtons(box, pBtns, 2);
-        }
+            }
+        });
+        browseBtn.setBackground(theme.solidAccentButton(dpUnit, 15));
+        browseBtn.setTextColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(8);
+        box.addView(browseBtn, blp);
+
         holder[0] = showBottomSheetDialog(box);
     }
 
-    private void showCoinActionPickerDialog() {
-        int cur = Math.max(0, Math.min(COIN_ACTIONS.length - 1, prefs.getInt(K_COIN_TAP_ACTION, 1)));
-        showSingleChoiceDialog("悬浮按钮轻点动作", COIN_ACTIONS, cur, idx -> {
-            prefs.edit().putInt(K_COIN_TAP_ACTION, idx).apply();
-            applyCoinButtonConfig();
-            Toast.makeText(MainActivity.this, "已设为：" + COIN_ACTIONS[idx], Toast.LENGTH_SHORT).show();
+    private void showWidgetPickerForPopup(final String ownerKey, final String ownerLabel) {
+        openWidgetProviderPickerDialog("为「" + ownerLabel + "」绑定 Pop-up 微件", ownerKey, () -> {
+            Toast.makeText(MainActivity.this, "已绑定「" + ownerLabel + "」Pop-up 微件，右滑该行即可展开", Toast.LENGTH_SHORT).show();
         });
+    }
+
+    private void showManagePopupWidgetDialog(final String ownerKey, final String ownerLabel, final WidgetHostHelper.PinnedWidget pw) {
+        if (widgetHelper == null || pw == null) return;
+        showSingleChoiceDialog("管理「" + ownerLabel + "」Pop-up 微件 (" + pw.heightDp + "dp)",
+                new String[]{"紧凑高度 (96dp)", "标准高度 (140dp)", "宽展高度 (200dp)", "更换其他微件", "移除此内嵌微件"},
+                1, w -> {
+                    if (w == 0) widgetHelper.updatePopupWidgetHeight(prefs, ownerKey, 96);
+                    else if (w == 1) widgetHelper.updatePopupWidgetHeight(prefs, ownerKey, 140);
+                    else if (w == 2) widgetHelper.updatePopupWidgetHeight(prefs, ownerKey, 200);
+                    else if (w == 3) {
+                        showWidgetPickerForPopup(ownerKey, ownerLabel);
+                        return;
+                    } else if (w == 4) {
+                        widgetHelper.removePopupWidget(prefs, ownerKey);
+                        Toast.makeText(MainActivity.this, "已移除内嵌微件", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    Toast.makeText(MainActivity.this, "已调整 Pop-up 微件尺寸", Toast.LENGTH_SHORT).show();
+                });
+    }
+
+    private void openWidgetProviderPickerDialog(final String title, final String popupOwnerKey, final Runnable onAdded) {
+        if (widgetHelper == null) return;
+        final List<AppWidgetProviderInfo> providers = widgetHelper.getAllProviders();
+        final PackageManager pm = getPackageManager();
+        final Map<String, String> pkgLabelCache = new HashMap<>();
+
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final Dialog[] holder = new Dialog[1];
+        final Runnable dismiss = () -> { if (holder[0] != null) holder[0].dismiss(); };
+
+        box.addView(makeText(title, 17.5f, theme.textPrimary, true));
+        final EditText searchBox = new EditText(this);
+        styleGlassEditText(searchBox, "搜索微件或所属应用名称（共 " + providers.size() + " 个）");
+        searchBox.setSingleLine(true);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(8);
+        slp.bottomMargin = dp(6);
+        box.addView(searchBox, slp);
+
+        final LinearLayout listWrap = new LinearLayout(this);
+        listWrap.setOrientation(LinearLayout.VERTICAL);
+        box.addView(listWrap);
+
+        final Runnable render = () -> {
+            listWrap.removeAllViews();
+            String q = searchBox.getText().toString().trim().toLowerCase(Locale.ROOT);
+            Map<String, List<AppWidgetProviderInfo>> grouped = new LinkedHashMap<>();
+            List<AppWidgetProviderInfo> sorted = new ArrayList<>(providers);
+            Collections.sort(sorted, (a, b) -> {
+                String pa = getAppLabelByPkg(pm, pkgLabelCache, a.provider.getPackageName());
+                String pb = getAppLabelByPkg(pm, pkgLabelCache, b.provider.getPackageName());
+                int cmp = pa.compareToIgnoreCase(pb);
+                if (cmp != 0) return cmp;
+                String la = String.valueOf(a.loadLabel(pm));
+                String lb = String.valueOf(b.loadLabel(pm));
+                return la.compareToIgnoreCase(lb);
+            });
+            for (AppWidgetProviderInfo info : sorted) {
+                if (info == null || info.provider == null) continue;
+                String appLabel = getAppLabelByPkg(pm, pkgLabelCache, info.provider.getPackageName());
+                String wLabel = String.valueOf(info.loadLabel(pm));
+                if (wLabel.isEmpty()) wLabel = info.provider.getShortClassName();
+                if (!q.isEmpty()) {
+                    String al = appLabel.toLowerCase(Locale.ROOT);
+                    String wl = wLabel.toLowerCase(Locale.ROOT);
+                    String[] pyKeys = PinyinEngine.buildSearchKeys(appLabel + wLabel);
+                    if (!al.contains(q) && !wl.contains(q) && !pyKeys[0].contains(q) && !pyKeys[1].contains(q)) {
+                        continue;
+                    }
+                }
+                List<AppWidgetProviderInfo> bucket = grouped.get(appLabel);
+                if (bucket == null) {
+                    bucket = new ArrayList<>();
+                    grouped.put(appLabel, bucket);
+                }
+                bucket.add(info);
+            }
+            if (grouped.isEmpty()) {
+                listWrap.addView(makeText("没有匹配的系统微件", 13f, theme.textSecondary, false));
+                return;
+            }
+            for (Map.Entry<String, List<AppWidgetProviderInfo>> e : grouped.entrySet()) {
+                addSheetSectionHeader(listWrap, e.getKey() + " (" + e.getValue().size() + ")");
+                List<TextView> btns = new ArrayList<>();
+                for (final AppWidgetProviderInfo info : e.getValue()) {
+                    String wl = String.valueOf(info.loadLabel(pm));
+                    if (wl.isEmpty()) wl = info.provider.getShortClassName();
+                    btns.add(makeSheetButton(wl, () -> {
+                        dismiss.run();
+                        if (popupOwnerKey != null) {
+                            widgetHelper.requestAddPopupWidget(MainActivity.this, prefs, popupOwnerKey, info, onAdded);
+                        } else {
+                            widgetHelper.requestAddWidget(MainActivity.this, prefs, info, onAdded);
+                        }
+                    }));
+                }
+                addGridButtons(listWrap, btns, 2);
+            }
+        };
+
+        searchBox.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { render.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        render.run();
+        holder[0] = showBottomSheetDialog(box);
+    }
+
+    private String getAppLabelByPkg(PackageManager pm, Map<String, String> cache, String pkg) {
+        String hit = cache.get(pkg);
+        if (hit != null) return hit;
+        String label = pkg;
+        try {
+            CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0));
+            if (cs != null && cs.length() > 0) label = cs.toString().trim();
+        } catch (Throwable ignored) {}
+        cache.put(pkg, label);
+        return label;
+    }
+
+    private String formatCoinActionName(int act, String target, boolean isUpGesture) {
+        if (isUpGesture && act < 0) return COIN_UP_ACTION_LABELS[0];
+        String base = (act >= 0 && act < COIN_ACTIONS.length) ? COIN_ACTIONS[act] : COIN_ACTIONS[0];
+        if (act == COIN_ACT_LAUNCH_APP && target != null && !target.isEmpty()) {
+            AppEntry app = findAppByKey(target);
+            if (app != null) return "启动：" + app.label;
+        } else if (act == COIN_ACT_LAUNCH_SHORTCUT && target != null && !target.isEmpty()) {
+            ShortcutInfo sc = resolvePinnedShortcut(target);
+            if (sc != null && sc.getShortLabel() != null) return "快捷方式：" + sc.getShortLabel();
+        } else if (act == COIN_ACT_OPEN_FOLDER && target != null && !target.isEmpty()) {
+            int fi = HomeSlotStore.findFolderIndexById(getFoldersArray(), target);
+            JSONObject fo = fi >= 0 ? getFoldersArray().optJSONObject(fi) : null;
+            if (fo != null) return "弹出：" + fo.optString("name", "文件夹");
+        }
+        return base;
+    }
+
+    private void showCoinActionPickerDialog() {
+        showCoinActionConfigurator("悬浮按钮轻点动作", COIN_ACTIONS, null,
+                K_COIN_TAP_ACTION, K_COIN_TAP_TARGET, COIN_ACT_SEARCH, this::applyCoinButtonConfig);
+    }
+
+    private void showCoinUpActionPickerDialog() {
+        showCoinActionConfigurator("悬浮按钮上滑动作", COIN_UP_ACTION_LABELS, COIN_UP_ACTION_CODES,
+                K_COIN_UP_ACTION, K_COIN_UP_TARGET, -1, null);
+    }
+
+    private void showCoinActionConfigurator(final String title, final String[] labels, final int[] codes,
+                                            final String actionKey, final String targetKey,
+                                            final int defaultCode, final Runnable afterChange) {
+        int curCode = prefs.getInt(actionKey, defaultCode);
+        int curIdx = 0;
+        if (codes == null) {
+            curIdx = Math.max(0, Math.min(labels.length - 1, curCode));
+        } else {
+            for (int i = 0; i < codes.length; i++) {
+                if (codes[i] == curCode) { curIdx = i; break; }
+            }
+        }
+        showSingleChoiceDialog(title, labels, curIdx, idx -> {
+            final int chosen = codes == null ? idx : codes[idx];
+            if (chosen == COIN_ACT_LAUNCH_APP) {
+                pickSingleAppForBinding("选择「" + title + "」要启动的应用", app -> {
+                    prefs.edit().putInt(actionKey, chosen).putString(targetKey, app.idKey).apply();
+                    if (afterChange != null) afterChange.run();
+                    Toast.makeText(MainActivity.this, "已绑定：" + app.label, Toast.LENGTH_SHORT).show();
+                });
+            } else if (chosen == COIN_ACT_LAUNCH_SHORTCUT) {
+                pickShortcutTokenForBinding("选择要绑定的应用快捷方式", tok -> {
+                    prefs.edit().putInt(actionKey, chosen).putString(targetKey, tok).apply();
+                    if (afterChange != null) afterChange.run();
+                    Toast.makeText(MainActivity.this, "已绑定快捷方式", Toast.LENGTH_SHORT).show();
+                });
+            } else if (chosen == COIN_ACT_OPEN_FOLDER) {
+                pickFolderIdForBinding("选择要弹出的文件夹", (fid, name) -> {
+                    prefs.edit().putInt(actionKey, chosen).putString(targetKey, fid).apply();
+                    if (afterChange != null) afterChange.run();
+                    Toast.makeText(MainActivity.this, "已绑定文件夹：" + name, Toast.LENGTH_SHORT).show();
+                });
+            } else {
+                prefs.edit().putInt(actionKey, chosen).remove(targetKey).apply();
+                if (afterChange != null) afterChange.run();
+                Toast.makeText(MainActivity.this, "已设为：" + labels[idx], Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private interface AppPickCallback { void onPick(AppEntry app); }
+    private interface StringPickCallback { void onPick(String value); }
+    private interface FolderPickCallback { void onPick(String folderId, String name); }
+
+    private void pickSingleAppForBinding(final String title, final AppPickCallback cb) {
+        final Set<String> hidden = new HashSet<>(getStringList(K_HIDDEN));
+        final List<AppEntry> candidates = new ArrayList<>();
+        for (AppEntry a : allApps) {
+            if (a != virtualSettingsApp && !hidden.contains(a.idKey)) candidates.add(a);
+        }
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final Dialog[] holder = new Dialog[1];
+        final Runnable dismiss = () -> { if (holder[0] != null) holder[0].dismiss(); };
+
+        box.addView(makeText(title, 17.5f, theme.textPrimary, true));
+        final EditText searchBox = new EditText(this);
+        styleGlassEditText(searchBox, "输入应用名或拼音筛选…");
+        searchBox.setSingleLine(true);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(8);
+        slp.bottomMargin = dp(6);
+        box.addView(searchBox, slp);
+
+        final LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        box.addView(grid);
+
+        final Runnable render = () -> {
+            grid.removeAllViews();
+            String q = searchBox.getText().toString().trim().toLowerCase(Locale.ROOT).replace(" ", "");
+            List<TextView> btns = new ArrayList<>();
+            for (final AppEntry a : candidates) {
+                if (!q.isEmpty() && matchRank(a, q) < 0) continue;
+                btns.add(makeSheetButton(a.label, () -> {
+                    dismiss.run();
+                    cb.onPick(a);
+                }));
+            }
+            addGridButtons(grid, btns, 2);
+        };
+        searchBox.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { render.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        render.run();
+        holder[0] = showBottomSheetDialog(box);
+    }
+
+    private void pickShortcutTokenForBinding(final String title, final StringPickCallback cb) {
+        final List<String> tokens = new ArrayList<>();
+        final List<String> labels = new ArrayList<>();
+        for (String s : homeSlots) {
+            if (HomeSlotStore.isShortcutSlot(s)) {
+                ShortcutInfo sc = resolvePinnedShortcut(s);
+                AppEntry owner = resolveShortcutOwner(s);
+                String lbl = sc != null && sc.getShortLabel() != null ? sc.getShortLabel().toString() : s;
+                tokens.add(s);
+                labels.add((owner != null ? owner.label + " · " : "") + lbl);
+            }
+        }
+        for (ShortcutSearchEntry e : cachedShortcuts) {
+            if (e.shortcut == null || e.owner == null) continue;
+            String tok = HomeSlotStore.makeShortcutSlot(e.shortcut.getPackage(), e.shortcut.getId(), e.owner.userSerial);
+            if (tokens.contains(tok)) continue;
+            tokens.add(tok);
+            labels.add(e.owner.label + " · " + e.label);
+            if (tokens.size() >= 30) break;
+        }
+        if (tokens.isEmpty()) {
+            Toast.makeText(this, "当前暂无可用应用快捷方式，请先在应用列表右滑固定一个快捷方式", Toast.LENGTH_LONG).show();
+            return;
+        }
+        showSingleChoiceDialog(title, labels.toArray(new String[0]), 0, idx -> cb.onPick(tokens.get(idx)));
+    }
+
+    private void pickFolderIdForBinding(final String title, final FolderPickCallback cb) {
+        JSONArray arr = getFoldersArray();
+        HomeSlotStore.ensureFolderIds(arr);
+        if (arr.length() == 0) {
+            Toast.makeText(this, "暂无弹出式文件夹，请先在控制中心新建一个文件夹", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] names = new String[arr.length()];
+        final String[] ids = new String[arr.length()];
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject fo = arr.optJSONObject(i);
+            names[i] = fo != null ? fo.optString("name", "文件夹") : "文件夹";
+            ids[i] = fo != null ? fo.optString("id", "") : "";
+        }
+        showSingleChoiceDialog(title, names, 0, idx -> cb.onPick(ids[idx], names[idx]));
     }
 
     private void showClockStylePickerDialog() {
@@ -5132,6 +6144,11 @@ public class MainActivity extends Activity {
         };
     }
 
+    private Drawable getSlotReorderIcon(String key) {
+        AppEntry a = findAppByKey(key);
+        return a != null ? getShapedIcon(a) : null;
+    }
+
     private void showPickFavoritesDialog() {
         final Set<String> hidden = new HashSet<>(getStringList(K_HIDDEN));
         final List<AppEntry> candidates = new ArrayList<>();
@@ -5148,7 +6165,29 @@ public class MainActivity extends Activity {
                 this::showReorderFavoritesDialog,
                 "保存常用",
                 updated -> {
+                    JSONArray folders = getFoldersArray();
+                    HomeSlotStore.ensureFolderIds(folders);
+                    List<String> existingSlots = HomeSlotStore.loadSlots(prefs, curFavs, folders);
+                    Set<String> updatedSet = new LinkedHashSet<>(updated);
+                    List<String> nextSlots = new ArrayList<>();
+                    Set<String> keptApps = new HashSet<>();
+                    for (String tok : existingSlots) {
+                        if (HomeSlotStore.isAppSlot(tok)) {
+                            String ak = HomeSlotStore.unwrapAppKey(tok);
+                            if (updatedSet.contains(ak) && keptApps.add(ak)) {
+                                nextSlots.add(tok);
+                            }
+                        } else {
+                            nextSlots.add(tok);
+                        }
+                    }
+                    for (String ak : updated) {
+                        if (keptApps.add(ak)) {
+                            nextSlots.add(HomeSlotStore.makeAppSlot(ak));
+                        }
+                    }
                     putStringList(K_FAVS, updated);
+                    HomeSlotStore.saveSlots(prefs, nextSlots, true);
                     inAllAppsMode = false;
                     updateFirstPageExtrasVisibility();
                     rebuildStreamRows();
@@ -5161,11 +6200,28 @@ public class MainActivity extends Activity {
         currentSheetDialog = AppPickerSheet.showDragReorder(
                 appPickerHost(),
                 "调整常用应用顺序",
-                "按住左侧手柄上下拖拽，或点击右侧箭头调整顺序",
+                "按住左侧 ≡ 上下拖拽或箭头微调（混排文件夹请用「首页原地排序」）",
                 favs,
                 allApps,
+                this::getSlotReorderIcon,
                 ordered -> {
+                    JSONArray folders = getFoldersArray();
+                    HomeSlotStore.ensureFolderIds(folders);
+                    List<String> existingSlots = HomeSlotStore.loadSlots(prefs, favs, folders);
+                    List<String> nextSlots = new ArrayList<>();
+                    int ordIdx = 0;
+                    for (String tok : existingSlots) {
+                        if (HomeSlotStore.isAppSlot(tok) && ordIdx < ordered.size()) {
+                            nextSlots.add(HomeSlotStore.makeAppSlot(ordered.get(ordIdx++)));
+                        } else if (!HomeSlotStore.isAppSlot(tok)) {
+                            nextSlots.add(tok);
+                        }
+                    }
+                    while (ordIdx < ordered.size()) {
+                        nextSlots.add(HomeSlotStore.makeAppSlot(ordered.get(ordIdx++)));
+                    }
                     putStringList(K_FAVS, ordered);
+                    HomeSlotStore.saveSlots(prefs, nextSlots, true);
                     rebuildStreamRows();
                 });
     }
@@ -5301,6 +6357,10 @@ public class MainActivity extends Activity {
     }
 
     private void promptCreateFolder(final AppEntry initialApp) {
+        promptCreateFolderWithToken(initialApp != null ? initialApp.idKey : null);
+    }
+
+    private void promptCreateFolderWithToken(final String initialToken) {
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         final Dialog[] holder = new Dialog[1];
@@ -5325,14 +6385,21 @@ public class MainActivity extends Activity {
             dismiss.run();
             try {
                 JSONArray arr = getFoldersArray();
+                HomeSlotStore.ensureFolderIds(arr);
+                String fid = HomeSlotStore.nextFolderId();
                 JSONObject fo = new JSONObject();
+                fo.put("id", fid);
                 fo.put("name", name);
+                fo.put("iconStyle", 0);
                 JSONArray aList = new JSONArray();
-                if (initialApp != null) aList.put(initialApp.idKey);
+                if (initialToken != null && !initialToken.isEmpty()) aList.put(initialToken);
                 fo.put("apps", aList);
                 arr.put(fo);
+                List<String> slots = HomeSlotStore.loadSlots(prefs, getStringList(K_FAVS), arr);
+                HomeSlotStore.addSlotIfAbsent(slots, HomeSlotStore.makeFolderSlot(fid));
+                HomeSlotStore.saveSlots(prefs, slots, true);
                 saveFoldersArray(arr);
-                if (initialApp == null) promptSelectFolderApps(arr.length() - 1);
+                if (initialToken == null) promptSelectFolderApps(arr.length() - 1);
             } catch (Throwable ignored) {}
         });
         createBtn.setBackground(theme.solidAccentButton(dpUnit, 14));
@@ -5341,6 +6408,53 @@ public class MainActivity extends Activity {
         addGridButtons(box, btns, 2);
 
         holder[0] = showBottomSheetDialog(box);
+    }
+
+    private void addShortcutTokenToFolder(final String scToken) {
+        if (scToken == null || !HomeSlotStore.isShortcutSlot(scToken)) return;
+        final JSONArray arr = getFoldersArray();
+        String[] items = new String[arr.length() + 1];
+        for (int i = 0; i < arr.length(); i++) {
+            items[i] = arr.optJSONObject(i).optString("name", "文件夹");
+        }
+        items[arr.length()] = "＋ 新建弹出式文件夹…";
+        showSingleChoiceDialog("将快捷方式加入文件夹", items, 0, w -> {
+            if (w == arr.length()) {
+                promptCreateFolderWithToken(scToken);
+                return;
+            }
+            try {
+                JSONObject fo = arr.getJSONObject(w);
+                JSONArray aList = fo.optJSONArray("apps");
+                if (aList == null) { aList = new JSONArray(); fo.put("apps", aList); }
+                for (int i = 0; i < aList.length(); i++) {
+                    if (scToken.equals(aList.optString(i))) {
+                        Toast.makeText(this, "该快捷方式已在此文件夹中", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+                aList.put(scToken);
+                saveFoldersArray(arr);
+                Toast.makeText(this, "已加入「" + fo.optString("name") + "」", Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private void promptFolderIconPicker(final int folderIdx) {
+        final JSONArray arr = getFoldersArray();
+        final JSONObject fo = arr.optJSONObject(folderIdx);
+        if (fo == null) return;
+        int curStyle = Math.max(0, Math.min(IconPackManager.FOLDER_ICON_STYLE_NAMES.length - 1,
+                fo.optInt("iconStyle", 0)));
+        showSingleChoiceDialog("选择「" + fo.optString("name", "文件夹") + "」图标风格",
+                IconPackManager.FOLDER_ICON_STYLE_NAMES, curStyle, idx -> {
+                    try {
+                        fo.put("iconStyle", idx);
+                        saveFoldersArray(arr);
+                        Toast.makeText(MainActivity.this,
+                                "已设为：" + IconPackManager.FOLDER_ICON_STYLE_NAMES[idx], Toast.LENGTH_SHORT).show();
+                    } catch (Throwable ignored) {}
+                });
     }
 
     private void promptSelectFolderApps(final int folderIdx) {
@@ -5352,11 +6466,17 @@ public class MainActivity extends Activity {
             if (a != virtualSettingsApp) candidates.add(a);
         }
         final List<String> curOrdered = new ArrayList<>();
+        final List<String> preservedShortcuts = new ArrayList<>();
         JSONArray cur = fo.optJSONArray("apps");
         if (cur != null) {
             for (int i = 0; i < cur.length(); i++) {
                 String k = cur.optString(i, "");
-                if (!k.isEmpty() && !curOrdered.contains(k)) curOrdered.add(k);
+                if (k.isEmpty()) continue;
+                if (HomeSlotStore.isShortcutSlot(k)) {
+                    if (!preservedShortcuts.contains(k)) preservedShortcuts.add(k);
+                } else if (!curOrdered.contains(k)) {
+                    curOrdered.add(k);
+                }
             }
         }
         currentSheetDialog = AppPickerSheet.showMultiSelect(
@@ -5372,6 +6492,7 @@ public class MainActivity extends Activity {
                     try {
                         JSONArray next = new JSONArray();
                         for (String k : updated) next.put(k);
+                        for (String scTok : preservedShortcuts) next.put(scTok);
                         fo.put("apps", next);
                         saveFoldersArray(arr);
                     } catch (Throwable ignored) {}
@@ -5422,11 +6543,17 @@ public class MainActivity extends Activity {
         final JSONObject fo = arr.optJSONObject(folderIdx);
         if (fo == null) return;
         final List<String> keys = new ArrayList<>();
+        final List<String> preservedShortcuts = new ArrayList<>();
         JSONArray cur = fo.optJSONArray("apps");
         if (cur != null) {
             for (int i = 0; i < cur.length(); i++) {
                 String k = cur.optString(i, "");
-                if (!k.isEmpty() && !keys.contains(k)) keys.add(k);
+                if (k.isEmpty()) continue;
+                if (HomeSlotStore.isShortcutSlot(k)) {
+                    if (!preservedShortcuts.contains(k)) preservedShortcuts.add(k);
+                } else if (!keys.contains(k)) {
+                    keys.add(k);
+                }
             }
         }
         currentSheetDialog = AppPickerSheet.showDragReorder(
@@ -5435,10 +6562,12 @@ public class MainActivity extends Activity {
                 "按住左侧手柄上下拖拽，或点击右侧箭头调整顺序（首位将用于点击直开）",
                 keys,
                 allApps,
+                this::getSlotReorderIcon,
                 ordered -> {
                     try {
                         JSONArray next = new JSONArray();
                         for (String k : ordered) next.put(k);
+                        for (String scTok : preservedShortcuts) next.put(scTok);
                         fo.put("apps", next);
                         saveFoldersArray(arr);
                     } catch (Throwable ignored) {}
@@ -6045,6 +7174,10 @@ public class MainActivity extends Activity {
     }
 
     private void handleBackAction() {
+        if (homeReorderMode) {
+            exitHomeReorderMode(true);
+            return;
+        }
         if (popupController != null && popupController.isShowing()) {
             popupController.dismiss(true);
             return;

@@ -60,12 +60,14 @@ final class SettingsSheetController {
         String getCurrentFontName();
         String getCurrentDensityName();
         String getCurrentCoinActionName();
+        String getCurrentCoinUpActionName();
         String getCurrentClockStyleName();
         String getCurrentSearchEngineName();
         int getPinnedWidgetCount();
         void showDeviceStatus();
         void showPickFavorites();
         void showReorderFavorites();
+        void startHomeInPlaceReorder();
         void applyThemePreset(int styleIdx);
         void pickGalleryWallpaper();
         void onDimPercentChanged(int pct);
@@ -86,6 +88,7 @@ final class SettingsSheetController {
         void onShowMediaChanged(boolean on);
         void onShowAgendaChanged(boolean on);
         void openWidgetManager();
+        void onWidgetFramelessChanged(boolean frameless);
         void showDensityPicker();
         void onPullDownSearchChanged(boolean on);
         void onWaveIdleDotsChanged(boolean dots);
@@ -93,6 +96,7 @@ final class SettingsSheetController {
         void showSearchEnginePicker();
         void onCoinLeftChanged(boolean left);
         void showCoinActionPicker();
+        void showCoinUpActionPicker();
         void onPullLaunchChanged(boolean on);
         void onDoubleTapLockChanged(boolean on);
         void onInlineNotifChanged(boolean on);
@@ -432,9 +436,9 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gHome);
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_SORT, "调整常用应用顺序", "自定义首页应用上下排列", "", () -> {
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_SORT, "调整首页排序（支持混排）", "在首页原地长按手柄自由拖拽应用与文件夹", "", () -> {
             dlg.dismiss();
-            host.showReorderFavorites();
+            host.startHomeInPlaceReorder();
         });
 
         addDivider(ctx, theme, dp, gHome);
@@ -445,7 +449,7 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gHome);
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_CARD, "桌面原生小组件 (Widgets)", "将系统天气、待办等微件贴到首页顶部一体流",
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_CARD, "桌面微件堆叠 (Widget Stack)", "顶部横滑最多堆叠 4 个原生小组件",
                 "已贴 " + host.getPinnedWidgetCount() + " 个", () -> {
             dlg.dismiss();
             host.openWidgetManager();
@@ -473,6 +477,10 @@ final class SettingsSheetController {
         addDivider(ctx, theme, dp, moreHomeBox);
         addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_GESTURE, "单手黄金区重心下沉", "常用较少时自动下移列表至拇指舒适区",
                 prefs.getBoolean("one_hand_gravity_v1", true), host::onOneHandGravityChanged);
+
+        addDivider(ctx, theme, dp, moreHomeBox);
+        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_WIDGET, "微件无框透明模式", "去除桌面与浮层微件的多余毛玻璃外框",
+                prefs.getBoolean(WidgetHostHelper.K_WIDGET_FRAMELESS, true), host::onWidgetFramelessChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
         addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_SPARK, "顶部一览媒体控制条", "播放音乐时自动浮现极简专辑封面与 2dp 进度线",
@@ -509,10 +517,17 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮轻点动作", "切换极速搜索、多任务后台、语音或隐藏",
+        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮轻点动作", "可绑定搜索、多任务、语音或任意应用/文件夹",
                 host.getCurrentCoinActionName(), () -> {
             dlg.dismiss();
             host.showCoinActionPicker();
+        });
+
+        addDivider(ctx, theme, dp, gGesture);
+        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮上滑动作", "单手上滑悬浮圆钮触发的自定义动作",
+                host.getCurrentCoinUpActionName(), () -> {
+            dlg.dismiss();
+            host.showCoinUpActionPicker();
         });
 
         addDivider(ctx, theme, dp, gGesture);

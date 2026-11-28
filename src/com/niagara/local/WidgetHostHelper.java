@@ -25,17 +25,21 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 原生 Android 桌面微件宿主引擎 (WidgetHostHelper v2.5.0)：
- * - 基于标准 AppWidgetHost + AppWidgetManager 在首页顶部「一览」区域原生托管第三方桌面小组件；
- * - 支持多小组件高度调节（紧凑 / 标准 / 宽展）、配置页调起与安全移除；
- * - 完整处理权限绑定、配置回传与生命周期启停。
+ * 原生 Android 桌面微件宿主引擎 (WidgetHostHelper v2.10.0)：
+ * - 支持首页顶部 Widget Stack 横向堆叠（至多 4 个）与无框透明模式；
+ * - 支持将系统小组件折叠嵌入任意应用/文件夹的 Pop-up 浮层；
+ * - 修复配置回调高度漏除 density 的换算问题。
  */
 final class WidgetHostHelper {
 
     static final int HOST_ID = 0x4E4947;
     static final int REQ_BIND_WIDGET = 301;
     static final int REQ_CONF_WIDGET = 302;
+    static final int MAX_STACK_WIDGETS = 4;
     private static final String K_WIDGETS = "pinned_widgets_v1";
+    private static final String K_POPUP_WIDGETS = "popup_widgets_v1";
+    static final String K_WIDGET_FRAMELESS = "widget_frameless_v1";
+    static final String K_WIDGET_STACK_PAGE = "widget_stack_page_v1";
 
     static final class PinnedWidget {
         int id;
@@ -47,12 +51,17 @@ final class WidgetHostHelper {
         }
     }
 
+    interface WidgetActionListener {
+        void onWidgetLongPress(PinnedWidget widget, AppWidgetProviderInfo info);
+    }
+
     private final Context appCtx;
     private final AppWidgetManager manager;
     private final AppWidgetHost host;
     private boolean listening = false;
     private int pendingWidgetId = -1;
     private AppWidgetProviderInfo pendingProvider;
+    private String pendingPopupOwnerKey = null;
 
     WidgetHostHelper(Context ctx) {
         this.appCtx = ctx.getApplicationContext();
@@ -74,6 +83,14 @@ final class WidgetHostHelper {
             host.stopListening();
         } catch (Throwable ignored) {}
         listening = false;
+    }
+
+    AppWidgetProviderInfo getInfo(int widgetId) {
+        try {
+            return manager != null && widgetId >= 0 ? manager.getAppWidgetInfo(widgetId) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     List<PinnedWidget> getPinnedWidgets(SharedPreferences prefs) {
@@ -104,6 +121,64 @@ final class WidgetHostHelper {
         prefs.edit().putString(K_WIDGETS, arr.toString()).apply();
     }
 
+    private JSONObject getPopupWidgetsJson(SharedPreferences prefs) {
+        try {
+            return new JSONObject(prefs.getString(K_POPUP_WIDGETS, "{}"));
+        } catch (Throwable ignored) {
+            return new JSONObject();
+        }
+    }
+
+    PinnedWidget getPopupWidget(SharedPreferences prefs, String ownerKey) {
+        if (prefs == null || ownerKey == null || ownerKey.isEmpty()) return null;
+        JSONObject obj = getPopupWidgetsJson(prefs).optJSONObject(ownerKey);
+        if (obj == null) return null;
+        int id = obj.optInt("id", -1);
+        if (id < 0) return null;
+        int h = Math.max(72, Math.min(320, obj.optInt("heightDp", 140)));
+        return new PinnedWidget(id, h);
+    }
+
+    private void commitPopupWidget(SharedPreferences prefs, String ownerKey, int id, int heightDp) {
+        if (prefs == null || ownerKey == null || ownerKey.isEmpty()) return;
+        JSONObject root = getPopupWidgetsJson(prefs);
+        JSONObject old = root.optJSONObject(ownerKey);
+        if (old != null) {
+            int oldId = old.optInt("id", -1);
+            if (oldId >= 0 && oldId != id) safeDeleteWidgetId(oldId);
+        }
+        try {
+            JSONObject node = new JSONObject();
+            node.put("id", id);
+            node.put("heightDp", Math.max(72, Math.min(320, heightDp)));
+            root.put(ownerKey, node);
+            prefs.edit().putString(K_POPUP_WIDGETS, root.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    void updatePopupWidgetHeight(SharedPreferences prefs, String ownerKey, int heightDp) {
+        if (prefs == null || ownerKey == null) return;
+        JSONObject root = getPopupWidgetsJson(prefs);
+        JSONObject node = root.optJSONObject(ownerKey);
+        if (node == null) return;
+        try {
+            node.put("heightDp", Math.max(72, Math.min(320, heightDp)));
+            prefs.edit().putString(K_POPUP_WIDGETS, root.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    void removePopupWidget(SharedPreferences prefs, String ownerKey) {
+        if (prefs == null || ownerKey == null) return;
+        JSONObject root = getPopupWidgetsJson(prefs);
+        JSONObject node = root.optJSONObject(ownerKey);
+        if (node != null) {
+            int id = node.optInt("id", -1);
+            if (id >= 0) safeDeleteWidgetId(id);
+            root.remove(ownerKey);
+            prefs.edit().putString(K_POPUP_WIDGETS, root.toString()).apply();
+        }
+    }
+
     List<AppWidgetProviderInfo> getAllProviders() {
         try {
             List<AppWidgetProviderInfo> list = manager.getInstalledProviders();
@@ -114,10 +189,25 @@ final class WidgetHostHelper {
     }
 
     void requestAddWidget(Activity act, SharedPreferences prefs, AppWidgetProviderInfo info, Runnable onAdded) {
+        requestAddWidgetInternal(act, prefs, null, info, onAdded);
+    }
+
+    void requestAddPopupWidget(Activity act, SharedPreferences prefs, String ownerKey, AppWidgetProviderInfo info, Runnable onAdded) {
+        if (ownerKey == null || ownerKey.isEmpty()) return;
+        requestAddWidgetInternal(act, prefs, ownerKey, info, onAdded);
+    }
+
+    private void requestAddWidgetInternal(Activity act, SharedPreferences prefs, String popupOwnerKey,
+                                          AppWidgetProviderInfo info, Runnable onAdded) {
         if (act == null || info == null) return;
+        if (popupOwnerKey == null && getPinnedWidgets(prefs).size() >= MAX_STACK_WIDGETS) {
+            Toast.makeText(act, "首页微件堆叠最多支持 " + MAX_STACK_WIDGETS + " 个微件", Toast.LENGTH_SHORT).show();
+            return;
+        }
         int id = host.allocateAppWidgetId();
         pendingWidgetId = id;
         pendingProvider = info;
+        pendingPopupOwnerKey = popupOwnerKey;
 
         boolean allowed = false;
         try {
@@ -144,6 +234,7 @@ final class WidgetHostHelper {
                 safeDeleteWidgetId(id);
                 pendingWidgetId = -1;
                 pendingProvider = null;
+                pendingPopupOwnerKey = null;
                 Toast.makeText(act, "当前系统禁止桌面直接绑定微件", Toast.LENGTH_SHORT).show();
             }
         }
@@ -159,6 +250,7 @@ final class WidgetHostHelper {
                 if (id >= 0) safeDeleteWidgetId(id);
                 pendingWidgetId = -1;
                 pendingProvider = null;
+                pendingPopupOwnerKey = null;
             }
             return true;
         }
@@ -166,14 +258,20 @@ final class WidgetHostHelper {
             int id = data != null ? data.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId) : pendingWidgetId;
             if (resultCode == Activity.RESULT_OK && id >= 0) {
                 AppWidgetProviderInfo info = manager.getAppWidgetInfo(id);
-                int defaultH = info != null ? Math.max(88, Math.min(240, info.minHeight / 2)) : 136;
-                commitPinnedWidget(prefs, id, defaultH);
+                float dens = Math.max(1f, act.getResources().getDisplayMetrics().density);
+                int defaultH = info != null ? Math.max(88, Math.min(220, Math.round(info.minHeight / dens))) : 136;
+                if (pendingPopupOwnerKey != null) {
+                    commitPopupWidget(prefs, pendingPopupOwnerKey, id, defaultH);
+                } else {
+                    commitPinnedWidget(prefs, id, defaultH);
+                }
                 if (onChanged != null) onChanged.run();
             } else if (id >= 0) {
                 safeDeleteWidgetId(id);
             }
             pendingWidgetId = -1;
             pendingProvider = null;
+            pendingPopupOwnerKey = null;
             return true;
         }
         return false;
@@ -188,11 +286,17 @@ final class WidgetHostHelper {
                 return;
             } catch (Throwable ignored) {}
         }
-        int defaultH = Math.max(88, Math.min(220, Math.round(info.minHeight / act.getResources().getDisplayMetrics().density)));
+        float dens = Math.max(1f, act.getResources().getDisplayMetrics().density);
+        int defaultH = Math.max(88, Math.min(220, Math.round(info.minHeight / dens)));
         if (defaultH < 88) defaultH = 136;
-        commitPinnedWidget(prefs, id, defaultH);
+        if (pendingPopupOwnerKey != null) {
+            commitPopupWidget(prefs, pendingPopupOwnerKey, id, defaultH);
+        } else {
+            commitPinnedWidget(prefs, id, defaultH);
+        }
         pendingWidgetId = -1;
         pendingProvider = null;
+        pendingPopupOwnerKey = null;
         if (onAdded != null) onAdded.run();
     }
 
@@ -216,6 +320,23 @@ final class WidgetHostHelper {
         savePinnedWidgets(prefs, list);
     }
 
+    void moveWidget(SharedPreferences prefs, int widgetId, int delta) {
+        List<PinnedWidget> list = getPinnedWidgets(prefs);
+        int idx = -1;
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).id == widgetId) {
+                idx = i;
+                break;
+            }
+        }
+        int target = idx + delta;
+        if (idx >= 0 && target >= 0 && target < list.size()) {
+            PinnedWidget item = list.remove(idx);
+            list.add(target, item);
+            savePinnedWidgets(prefs, list);
+        }
+    }
+
     void removeWidget(SharedPreferences prefs, int widgetId) {
         List<PinnedWidget> list = getPinnedWidgets(prefs);
         for (int i = list.size() - 1; i >= 0; i--) {
@@ -231,6 +352,68 @@ final class WidgetHostHelper {
         } catch (Throwable ignored) {}
     }
 
+    View createWidgetView(Activity act, PinnedWidget pw, int widthDp, boolean frameless,
+                          AuroraTheme theme, float dp, final WidgetActionListener actionListener) {
+        if (act == null || pw == null) return null;
+        final AppWidgetProviderInfo info = getInfo(pw.id);
+        if (info == null) return null;
+        try {
+            AppWidgetHostView hv = host.createView(act, pw.id, info);
+            hv.setAppWidget(pw.id, info);
+            Bundle opts = new Bundle();
+            opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, widthDp);
+            opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, widthDp);
+            opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, pw.heightDp);
+            opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, pw.heightDp);
+            hv.updateAppWidgetOptions(opts);
+
+            FrameLayout wrap = new FrameLayout(act);
+            if (frameless) {
+                wrap.setBackground(null);
+                wrap.setPadding(0, 0, 0, 0);
+            } else {
+                wrap.setBackground(theme.glassCard(dp, 18));
+                wrap.setClipToPadding(true);
+                int pad = Math.round(4 * dp);
+                wrap.setPadding(pad, pad, pad, pad);
+            }
+            wrap.addView(hv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.round(pw.heightDp * dp), Gravity.CENTER));
+            View.OnLongClickListener longL = v -> {
+                if (actionListener != null) actionListener.onWidgetLongPress(pw, info);
+                return true;
+            };
+            wrap.setOnLongClickListener(longL);
+            hv.setOnLongClickListener(longL);
+            return wrap;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    void populateWidgetStack(Activity act, SharedPreferences prefs, NiagaraWidgetStackView stackView,
+                             AuroraTheme theme, float dp, final WidgetActionListener actionListener) {
+        if (stackView == null) return;
+        List<PinnedWidget> pinned = getPinnedWidgets(prefs);
+        if (pinned.isEmpty()) {
+            stackView.setPages(null, 0);
+            return;
+        }
+        startListeningSafe();
+
+        boolean frameless = prefs.getBoolean(K_WIDGET_FRAMELESS, true);
+        int screenW = act.getResources().getDisplayMetrics().widthPixels;
+        int widthDp = Math.max(200, Math.round((screenW - 56 * dp) / dp));
+        List<View> views = new ArrayList<>();
+        for (final PinnedWidget pw : pinned) {
+            View v = createWidgetView(act, pw, widthDp, frameless, theme, dp, actionListener);
+            if (v != null) views.add(v);
+        }
+        int savedPage = prefs.getInt(K_WIDGET_STACK_PAGE, 0);
+        stackView.setPageChangeListener(p -> prefs.edit().putInt(K_WIDGET_STACK_PAGE, p).apply());
+        stackView.setPages(views, savedPage);
+    }
+
     void populateWidgets(Activity act, SharedPreferences prefs, LinearLayout container, AuroraTheme theme, float dp,
                          final WidgetActionListener actionListener) {
         if (container == null) return;
@@ -242,44 +425,18 @@ final class WidgetHostHelper {
         }
         startListeningSafe();
 
+        boolean frameless = prefs.getBoolean(K_WIDGET_FRAMELESS, true);
         int screenW = act.getResources().getDisplayMetrics().widthPixels;
         int widthDp = Math.max(200, Math.round((screenW - 56 * dp) / dp));
 
         for (final PinnedWidget pw : pinned) {
-            AppWidgetProviderInfo info = manager.getAppWidgetInfo(pw.id);
-            if (info == null) continue;
-            try {
-                AppWidgetHostView hv = host.createView(act, pw.id, info);
-                hv.setAppWidget(pw.id, info);
-                Bundle opts = new Bundle();
-                opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, widthDp);
-                opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, widthDp);
-                opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, pw.heightDp);
-                opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, pw.heightDp);
-                hv.updateAppWidgetOptions(opts);
-
-                FrameLayout wrap = new FrameLayout(act);
-                wrap.setBackground(theme.glassCard(dp, 18));
-                wrap.setClipToPadding(true);
-                int pad = Math.round(4 * dp);
-                wrap.setPadding(pad, pad, pad, pad);
-                wrap.addView(hv, new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, Math.round(pw.heightDp * dp), Gravity.CENTER));
-                wrap.setOnLongClickListener(v -> {
-                    if (actionListener != null) actionListener.onWidgetLongPress(pw, info);
-                    return true;
-                });
-
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.topMargin = Math.round(8 * dp);
-                container.addView(wrap, lp);
-            } catch (Throwable ignored) {}
+            View wrap = createWidgetView(act, pw, widthDp, frameless, theme, dp, actionListener);
+            if (wrap == null) continue;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = Math.round(8 * dp);
+            container.addView(wrap, lp);
         }
         container.setVisibility(container.getChildCount() > 0 ? View.VISIBLE : View.GONE);
-    }
-
-    interface WidgetActionListener {
-        void onWidgetLongPress(PinnedWidget widget, AppWidgetProviderInfo info);
     }
 }

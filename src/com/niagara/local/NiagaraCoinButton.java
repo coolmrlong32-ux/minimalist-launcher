@@ -5,10 +5,13 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.animation.PathInterpolator;
 
 /**
  * 右下角 Niagara 灵动悬浮按钮 (NiagaraCoinButton v2.5.0)：
@@ -21,6 +24,10 @@ final class NiagaraCoinButton extends View {
     static final int ICON_RECENTS = 0;
     static final int ICON_SEARCH = 1;
     static final int ICON_ASSIST = 2;
+    static final int ICON_NOTIFS = 3;
+    static final int ICON_MEDIA = 4;
+    static final int ICON_APPS = 5;
+    static final int ICON_FOLDER = 6;
 
     interface ActionCallback {
         void onTap();
@@ -35,6 +42,8 @@ final class NiagaraCoinButton extends View {
     private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF glyphRect = new RectF();
+    private final Path glyphPath = new Path();
 
     private AuroraTheme theme;
     private ActionCallback callback;
@@ -186,6 +195,20 @@ final class NiagaraCoinButton extends View {
             return;
         }
 
+        if (iconMode == ICON_NOTIFS || iconMode == ICON_MEDIA || iconMode == ICON_APPS || iconMode == ICON_FOLDER) {
+            int glyph = VectorGlyphView.IC_BELL;
+            if (iconMode == ICON_MEDIA) glyph = VectorGlyphView.IC_MUSIC;
+            else if (iconMode == ICON_APPS) glyph = VectorGlyphView.IC_APPS;
+            else if (iconMode == ICON_FOLDER) glyph = VectorGlyphView.IC_FOLDER;
+            iconPaint.setAlpha(245);
+            iconPaint.setStrokeWidth(1.8f * dp);
+            iconPaint.setColor(theme.textPrimary);
+            fillPaint.setColor(theme.accent);
+            fillPaint.setAlpha(245);
+            VectorGlyphView.drawGlyph(canvas, glyph, cx, cy, 8.6f * dp, dp, iconPaint, fillPaint, glyphRect, glyphPath);
+            return;
+        }
+
         // ICON_RECENTS: 双层叠放多任务卡片 ⊞ 矢量质感
         float cardW = 12.0f * dp;
         float cardH = 14.0f * dp;
@@ -245,7 +268,8 @@ final class NiagaraCoinButton extends View {
                 removeCallbacks(longPressTask);
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK,
                         HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
-                animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(180).start();
+                animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(180)
+                        .setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f)).start();
                 if (callback != null) {
                     if (Math.abs(dy) > Math.abs(dx)) {
                         if (dy < 0) callback.onSwipeUp();
@@ -261,7 +285,8 @@ final class NiagaraCoinButton extends View {
         }
         if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
             removeCallbacks(longPressTask);
-            animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(160).start();
+            animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(175)
+                    .setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f)).start();
             if (a == MotionEvent.ACTION_UP && pressedState && !gestureTriggered) {
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY,
                         HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
