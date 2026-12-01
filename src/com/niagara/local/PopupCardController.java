@@ -15,14 +15,11 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
-import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
-import android.view.animation.PathInterpolator;
-import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -64,8 +61,6 @@ final class PopupCardController {
         Drawable loadShortcutIcon(ShortcutInfo sc);
         void startPopupShortcut(ShortcutInfo sc, MainActivity.AppEntry app);
         void launchApp(MainActivity.AppEntry app, View sourceView);
-        void launchAppOrNotification(MainActivity.AppEntry app, View sourceView);
-        void onPopupVisibilityChanged(boolean visible);
         void toggleFavorite(MainActivity.AppEntry app);
         void openRenameApp(MainActivity.AppEntry app);
         void openCustomAppIcon(MainActivity.AppEntry app);
@@ -85,24 +80,10 @@ final class PopupCardController {
         void openReorderFolderApps(int folderIdx);
         boolean toggleFolderTapLaunchFirst(int folderIdx);
         void deleteFolder(int folderIdx);
-        WidgetHostHelper.PinnedWidget getPopupWidget(String ownerKey);
-        View createPopupWidgetView(WidgetHostHelper.PinnedWidget pw, int widthPx, Runnable onLongPress);
-        void openBindPopupWidget(String ownerKey, String ownerLabel);
-        void openManagePopupWidget(String ownerKey, String ownerLabel, WidgetHostHelper.PinnedWidget pw);
-        void openFolderIconPicker(int folderIdx);
-        void enterHomeReorderMode();
-        void pinShortcutToHome(ShortcutInfo sc, MainActivity.AppEntry owner);
-        void addShortcutToFolder(ShortcutInfo sc, MainActivity.AppEntry owner);
-        void removeShortcutFromHome(String scToken);
-        void addShortcutTokenToFolder(String scToken);
-        ShortcutInfo resolveShortcutToken(String scToken);
-        MainActivity.AppEntry resolveShortcutOwner(String scToken);
-        void startShortcutToken(String scToken);
     }
 
     private final Host host;
     private FrameLayout activeScrim;
-    private ScrollView activeCard;
     private int touchSlopPx = 0;
 
     PopupCardController(Host host) {
@@ -115,30 +96,18 @@ final class PopupCardController {
 
     void dismiss(boolean animate) {
         final FrameLayout scrim = activeScrim;
-        final ScrollView card = activeCard;
         if (scrim == null) return;
         activeScrim = null;
-        activeCard = null;
         applyBackdropBlur(false);
-        host.onPopupVisibilityChanged(false);
         host.hideSoftKeyboard();
         final Runnable remove = () -> {
-            if (card != null) card.setLayerType(View.LAYER_TYPE_NONE, null);
             ViewGroup p = (ViewGroup) scrim.getParent();
             if (p != null) p.removeView(scrim);
         };
         if (animate) {
-            if (card != null) {
-                card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-                card.animate().alpha(0f).scaleX(0.91f).scaleY(0.91f).translationX(-dp(10))
-                        .setDuration(145)
-                        .setInterpolator(new PathInterpolator(0.4f, 0f, 1f, 1f))
-                        .start();
-            }
-            scrim.animate().alpha(0f).setDuration(145).withEndAction(remove).start();
+            scrim.animate().alpha(0f).setDuration(120).withEndAction(remove).start();
         } else {
             scrim.animate().cancel();
-            if (card != null) card.animate().cancel();
             remove.run();
         }
     }
@@ -251,7 +220,13 @@ final class PopupCardController {
                 showFullTools ? theme.accent : theme.textSecondary, null);
         moreToggleBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            toggleToolsPanelAnimated(toolsPanel, moreToggleBtn.getChildAt(0), relayoutCard[0], theme);
+            boolean nextVis = toolsPanel.getVisibility() != View.VISIBLE;
+            toolsPanel.setVisibility(nextVis ? View.VISIBLE : View.GONE);
+            View g = moreToggleBtn.getChildAt(0);
+            if (g instanceof VectorGlyphView) {
+                ((VectorGlyphView) g).setColor(nextVis ? theme.accent : theme.textSecondary);
+            }
+            if (relayoutCard[0] != null) relayoutCard[0].run();
         });
         hdr.addView(moreToggleBtn);
         content.addView(hdr);
@@ -259,12 +234,12 @@ final class PopupCardController {
         // 1.5 可折叠线性矢量编辑工具条
         content.addView(toolsPanel);
 
-        // 2. 未读通知区（至多 5 条，支持分身独立隔离与直达会话）
-        final List<NotificationHubService.NotifItem> notifs = NotificationHubService.getAllForApp(pkg, app.user);
+        // 2. 未读通知区（至多 3 条）
+        final List<NotificationHubService.NotifItem> notifs = NotificationHubService.getAllByPackage(pkg);
         if (!notifs.isEmpty()) {
             LinearLayout nHdr = buildSectionHeader(VectorGlyphView.IC_BELL, "未读通知 " + notifs.size(),
                     "全部清除", () -> {
-                        int cleared = NotificationHubService.cancelAllForApp(pkg, app.user);
+                        int cleared = NotificationHubService.cancelAllForPackage(pkg);
                         Toast.makeText(act, cleared > 0 ? "已清除全部通知" : "没有可清除的通知", Toast.LENGTH_SHORT).show();
                         dismiss(true);
                     });
@@ -272,11 +247,11 @@ final class PopupCardController {
 
             int shown = 0;
             for (NotificationHubService.NotifItem n : notifs) {
-                if (shown++ >= 5) break;
+                if (shown++ >= 3) break;
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 rlp.topMargin = dp(5);
-                content.addView(buildPopupNotifRow(n, app), rlp);
+                content.addView(buildPopupNotifRow(n), rlp);
             }
         }
 
@@ -290,7 +265,7 @@ final class PopupCardController {
             for (final MainActivity.AppEntry child : popupChildren) {
                 content.addView(buildMemberAppRow(child, v -> {
                     dismiss(true);
-                    host.launchAppOrNotification(child, v);
+                    host.launchApp(child, v);
                 }, v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     host.removeAppPopupChild(app, child);
@@ -301,29 +276,10 @@ final class PopupCardController {
             }
         }
 
-        // 3.5 Pop-up 内嵌可折叠微件
-        final WidgetHostHelper.PinnedWidget appWidget = host.getPopupWidget(app.idKey);
-        if (appWidget != null) {
-            content.addView(buildSectionHeader(VectorGlyphView.IC_WIDGET, "内嵌微件", "管理", () -> {
-                dismiss(false);
-                host.openManagePopupWidget(app.idKey, app.label, appWidget);
-            }));
-            View wv = host.createPopupWidgetView(appWidget, dp(292), () -> {
-                dismiss(false);
-                host.openManagePopupWidget(app.idKey, app.label, appWidget);
-            });
-            if (wv != null) {
-                LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                wlp.topMargin = dp(4);
-                content.addView(wv, wlp);
-            }
-        }
-
-        // 4. 原生动态快捷方式（至多 4 个，长按可固定到首页或加入文件夹）
+        // 4. 原生动态快捷方式（至多 4 个）
         final List<ShortcutInfo> shortcuts = host.queryPopupShortcuts(app);
         if (!shortcuts.isEmpty()) {
-            content.addView(buildSectionHeader(VectorGlyphView.IC_SHORTCUT, "快捷方式（长按可固定）", null, null));
+            content.addView(buildSectionHeader(VectorGlyphView.IC_SHORTCUT, "快捷方式", null, null));
             for (final ShortcutInfo sc : shortcuts) {
                 LinearLayout sRow = new LinearLayout(act);
                 sRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -345,17 +301,12 @@ final class PopupCardController {
                     dismiss(true);
                     host.startPopupShortcut(sc, app);
                 });
-                sRow.setOnLongClickListener(v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                    showShortcutPinChoiceCard(sRow, sc, app);
-                    return true;
-                });
                 content.addView(sRow);
             }
         }
 
-        // 5. 空集合轻量引导（仅在无通知、无子应用、无快捷方式、无微件且未展开编辑栏时呈现）
-        if (notifs.isEmpty() && popupChildren.isEmpty() && shortcuts.isEmpty() && appWidget == null && !showFullTools) {
+        // 5. 空集合轻量引导（仅在无通知、无子应用、无快捷方式且未展开编辑栏时呈现）
+        if (notifs.isEmpty() && popupChildren.isEmpty() && shortcuts.isEmpty() && !showFullTools) {
             LinearLayout addRow = new LinearLayout(act);
             addRow.setOrientation(LinearLayout.HORIZONTAL);
             addRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -428,57 +379,29 @@ final class PopupCardController {
                 showEditTools ? theme.accent : theme.textSecondary, null);
         moreBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            toggleToolsPanelAnimated(folderTools, moreBtn.getChildAt(0), relayoutCard[0], theme);
+            boolean nextVis = folderTools.getVisibility() != View.VISIBLE;
+            folderTools.setVisibility(nextVis ? View.VISIBLE : View.GONE);
+            View g = moreBtn.getChildAt(0);
+            if (g instanceof VectorGlyphView) {
+                ((VectorGlyphView) g).setColor(nextVis ? theme.accent : theme.textSecondary);
+            }
+            if (relayoutCard[0] != null) relayoutCard[0].run();
         });
         hdr.addView(moreBtn);
         content.addView(hdr);
 
         content.addView(folderTools);
 
-        final String folderId = fo.optString("id", "");
-        final String folderOwnerKey = folderId.isEmpty() ? ("folder_idx:" + folderIdx) : ("folder:" + folderId);
-        final String folderName = fo.optString("name", "文件夹");
-        final WidgetHostHelper.PinnedWidget folderWidget = host.getPopupWidget(folderOwnerKey);
-        if (folderWidget != null) {
-            content.addView(buildSectionHeader(VectorGlyphView.IC_WIDGET, "内嵌微件", "管理", () -> {
-                dismiss(false);
-                host.openManagePopupWidget(folderOwnerKey, folderName, folderWidget);
-            }));
-            View fwv = host.createPopupWidgetView(folderWidget, dp(292), () -> {
-                dismiss(false);
-                host.openManagePopupWidget(folderOwnerKey, folderName, folderWidget);
-            });
-            if (fwv != null) {
-                LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                wlp.topMargin = dp(4);
-                content.addView(fwv, wlp);
-            }
-        }
-
         JSONArray apps = fo.optJSONArray("apps");
         int count = 0;
         if (apps != null) {
             for (int i = 0; i < apps.length(); i++) {
-                final String tok = apps.optString(i);
-                if (HomeSlotStore.isShortcutSlot(tok)) {
-                    final ShortcutInfo sc = host.resolveShortcutToken(tok);
-                    final MainActivity.AppEntry owner = host.resolveShortcutOwner(tok);
-                    if (sc != null) {
-                        count++;
-                        content.addView(buildShortcutMemberRow(sc, owner, v -> {
-                            dismiss(true);
-                            host.startShortcutToken(tok);
-                        }));
-                    }
-                    continue;
-                }
-                final MainActivity.AppEntry member = host.findAppByKey(tok);
+                final MainActivity.AppEntry member = host.findAppByKey(apps.optString(i));
                 if (member == null) continue;
                 count++;
                 content.addView(buildMemberAppRow(member, v -> {
                     dismiss(true);
-                    host.launchAppOrNotification(member, v);
+                    host.launchApp(member, v);
                 }, v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     showAppPopup(anchorView, member, true);
@@ -486,138 +409,13 @@ final class PopupCardController {
                 }));
             }
         }
-        if (count == 0 && folderWidget == null) {
+        if (count == 0) {
             TextView empty = makeText("文件夹为空，点右上角 + 选择应用", 12.4f, theme.textSecondary, false);
             empty.setPadding(dp(2), dp(10), dp(2), dp(8));
             content.addView(empty);
         }
 
         presentAnchoredCard(anchorView, card, content, false, relayoutCard);
-    }
-
-    private LinearLayout buildShortcutMemberRow(ShortcutInfo sc, MainActivity.AppEntry owner, View.OnClickListener onClick) {
-        Activity act = host.getActivity();
-        AuroraTheme theme = host.getThemeObj();
-        LinearLayout sRow = new LinearLayout(act);
-        sRow.setOrientation(LinearLayout.HORIZONTAL);
-        sRow.setGravity(Gravity.CENTER_VERTICAL);
-        sRow.setPadding(dp(2), dp(7), dp(4), dp(7));
-        Drawable d = host.loadShortcutIcon(sc);
-        if (d == null && owner != null) d = host.getAppIcon(owner);
-        if (d != null) {
-            ImageView iv = new ImageView(act);
-            iv.setImageDrawable(d);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(28), dp(28));
-            ilp.rightMargin = dp(11);
-            sRow.addView(iv, ilp);
-        }
-        LinearLayout col = new LinearLayout(act);
-        col.setOrientation(LinearLayout.VERTICAL);
-        CharSequence sl = sc.getShortLabel();
-        TextView nameTv = makeText(sl != null ? sl.toString() : sc.getId(), 14.0f, theme.textPrimary, false);
-        nameTv.setSingleLine(true);
-        nameTv.setEllipsize(TextUtils.TruncateAt.END);
-        col.addView(nameTv);
-        if (owner != null) {
-            TextView sub = makeText(owner.label + " · 快捷方式", 11.0f, theme.textSecondary, false);
-            sub.setSingleLine(true);
-            col.addView(sub);
-        }
-        sRow.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        if (onClick != null) sRow.setOnClickListener(onClick);
-        return sRow;
-    }
-
-    private void showShortcutPinChoiceCard(final View anchorView, final ShortcutInfo sc, final MainActivity.AppEntry owner) {
-        final Activity act = host.getActivity();
-        final AuroraTheme theme = host.getThemeObj();
-        dismiss(false);
-        final LinearLayout content = new LinearLayout(act);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(14), dp(12), dp(14), dp(12));
-        CharSequence sl = sc.getShortLabel();
-        content.addView(makeText(sl != null ? sl.toString() : "快捷方式", 15f, theme.textPrimary, true));
-        TextView tip = makeText("选择固定位置", 11.8f, theme.textSecondary, false);
-        tip.setPadding(0, dp(2), 0, dp(8));
-        content.addView(tip);
-
-        LinearLayout row = new LinearLayout(act);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.addView(makeToolCell(VectorGlyphView.IC_HOME, "固定到首页", theme.accent, () -> {
-            dismiss(true);
-            host.pinShortcutToHome(sc, owner);
-        }));
-        row.addView(makeToolCell(VectorGlyphView.IC_FOLDER, "加入文件夹", theme.textPrimary, () -> {
-            dismiss(false);
-            host.addShortcutToFolder(sc, owner);
-        }));
-        content.addView(row);
-
-        final ScrollView card = new ScrollView(act);
-        presentAnchoredCard(anchorView, card, content, false, null);
-    }
-
-    void showPinnedShortcutPopup(final View anchorView, final String scToken, final ShortcutInfo sc, final MainActivity.AppEntry owner) {
-        final Activity act = host.getActivity();
-        final FrameLayout root = host.getWorkspaceRoot();
-        if (anchorView == null || root == null) return;
-        dismiss(false);
-
-        final AuroraTheme theme = host.getThemeObj();
-        final LinearLayout content = new LinearLayout(act);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(14), dp(12), dp(14), dp(12));
-
-        LinearLayout hdr = new LinearLayout(act);
-        hdr.setOrientation(LinearLayout.HORIZONTAL);
-        hdr.setGravity(Gravity.CENTER_VERTICAL);
-        Drawable iconD = sc != null ? host.loadShortcutIcon(sc) : null;
-        if (iconD == null && owner != null) iconD = host.getAppIcon(owner);
-        if (iconD != null) {
-            ImageView iv = new ImageView(act);
-            iv.setImageDrawable(iconD);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(28), dp(28));
-            ilp.rightMargin = dp(10);
-            hdr.addView(iv, ilp);
-        }
-        String label = sc != null && sc.getShortLabel() != null ? sc.getShortLabel().toString() : "快捷方式";
-        TextView title = makeText(label, 15.0f, theme.textPrimary, true);
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        hdr.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        hdr.setOnClickListener(v -> {
-            dismiss(true);
-            host.startShortcutToken(scToken);
-        });
-        content.addView(hdr);
-
-        LinearLayout tools = new LinearLayout(act);
-        tools.setOrientation(LinearLayout.HORIZONTAL);
-        tools.setBackground(theme.subtleGhostPill(host.getDp(), 14));
-        tools.setPadding(dp(6), dp(8), dp(6), dp(6));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = dp(8);
-        tools.addView(makeToolCell(VectorGlyphView.IC_SHORTCUT, "立即打开", theme.accent, () -> {
-            dismiss(true);
-            host.startShortcutToken(scToken);
-        }));
-        tools.addView(makeToolCell(VectorGlyphView.IC_FOLDER, "进文件夹", theme.textPrimary, () -> {
-            dismiss(false);
-            host.addShortcutTokenToFolder(scToken);
-        }));
-        tools.addView(makeToolCell(VectorGlyphView.IC_SORT, "首页排序", theme.textPrimary, () -> {
-            dismiss(true);
-            host.enterHomeReorderMode();
-        }));
-        tools.addView(makeToolCell(VectorGlyphView.IC_TRASH, "移出首页", 0xFFEF4444, () -> {
-            dismiss(true);
-            host.removeShortcutFromHome(scToken);
-        }));
-        content.addView(tools, tlp);
-
-        final ScrollView card = new ScrollView(act);
-        presentAnchoredCard(anchorView, card, content, true, null);
     }
 
     private LinearLayout buildAppEditToolbar(final MainActivity.AppEntry app) {
@@ -647,24 +445,13 @@ final class PopupCardController {
             dismiss(false);
             host.openAddAppToFolder(app);
         }));
-        row1.addView(makeToolCell(VectorGlyphView.IC_SORT, "首页排序", theme.textPrimary, () -> {
-            dismiss(true);
-            host.enterHomeReorderMode();
-        }));
         panel.addView(row1);
 
-        final WidgetHostHelper.PinnedWidget existingPw = host.getPopupWidget(app.idKey);
         LinearLayout row2 = new LinearLayout(act);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         r2lp.topMargin = dp(4);
-        row2.addView(makeToolCell(VectorGlyphView.IC_WIDGET, existingPw != null ? "管微件" : "微件",
-                existingPw != null ? theme.accent : theme.textPrimary, () -> {
-            dismiss(false);
-            if (existingPw != null) host.openManagePopupWidget(app.idKey, app.label, existingPw);
-            else host.openBindPopupWidget(app.idKey, app.label);
-        }));
         row2.addView(makeToolCell(VectorGlyphView.IC_INFO, "详情", theme.textPrimary, () -> {
             dismiss(true);
             host.openAppDetails(app);
@@ -685,12 +472,6 @@ final class PopupCardController {
     private LinearLayout buildFolderEditToolbar(final int folderIdx, final boolean initialTapLaunchFirst) {
         Activity act = host.getActivity();
         AuroraTheme theme = host.getThemeObj();
-        JSONObject fo = host.getFolderJson(folderIdx);
-        final String folderId = fo != null ? fo.optString("id", "") : "";
-        final String folderOwnerKey = folderId.isEmpty() ? ("folder_idx:" + folderIdx) : ("folder:" + folderId);
-        final String folderName = fo != null ? fo.optString("name", "文件夹") : "文件夹";
-        final WidgetHostHelper.PinnedWidget existingPw = host.getPopupWidget(folderOwnerKey);
-
         LinearLayout panel = new LinearLayout(act);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackground(theme.subtleGhostPill(host.getDp(), 14));
@@ -701,37 +482,15 @@ final class PopupCardController {
         plp.bottomMargin = dp(6);
         panel.setLayoutParams(plp);
 
-        LinearLayout row1 = new LinearLayout(act);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.addView(makeToolCell(VectorGlyphView.IC_EDIT, "重命名", theme.textPrimary, () -> {
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.addView(makeToolCell(VectorGlyphView.IC_EDIT, "重命名", theme.textPrimary, () -> {
             dismiss(false);
             host.openRenameFolder(folderIdx);
         }));
-        row1.addView(makeToolCell(VectorGlyphView.IC_SHAPES, "换图标", theme.textPrimary, () -> {
-            dismiss(false);
-            host.openFolderIconPicker(folderIdx);
-        }));
-        row1.addView(makeToolCell(VectorGlyphView.IC_SORT, "内部排序", theme.textPrimary, () -> {
+        row.addView(makeToolCell(VectorGlyphView.IC_SORT, "排序", theme.textPrimary, () -> {
             dismiss(false);
             host.openReorderFolderApps(folderIdx);
-        }));
-        row1.addView(makeToolCell(VectorGlyphView.IC_HOME, "首页排序", theme.textPrimary, () -> {
-            dismiss(true);
-            host.enterHomeReorderMode();
-        }));
-        panel.addView(row1);
-
-        LinearLayout row2 = new LinearLayout(act);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        r2lp.topMargin = dp(4);
-
-        row2.addView(makeToolCell(VectorGlyphView.IC_WIDGET, existingPw != null ? "管微件" : "微件",
-                existingPw != null ? theme.accent : theme.textPrimary, () -> {
-            dismiss(false);
-            if (existingPw != null) host.openManagePopupWidget(folderOwnerKey, folderName, existingPw);
-            else host.openBindPopupWidget(folderOwnerKey, folderName);
         }));
 
         final boolean[] tapFirst = new boolean[]{initialTapLaunchFirst};
@@ -751,13 +510,13 @@ final class PopupCardController {
                     ? "已切换：轻点直开首个应用，右滑展开文件夹"
                     : "已切换：轻点与右滑均展开文件夹", Toast.LENGTH_SHORT).show();
         });
-        row2.addView(tapModeCell);
+        row.addView(tapModeCell);
 
-        row2.addView(makeToolCell(VectorGlyphView.IC_TRASH, "删除", 0xFFEF4444, () -> {
+        row.addView(makeToolCell(VectorGlyphView.IC_TRASH, "删除", 0xFFEF4444, () -> {
             dismiss(true);
             host.deleteFolder(folderIdx);
         }));
-        panel.addView(row2, r2lp);
+        panel.addView(row);
         return panel;
     }
 
@@ -781,29 +540,18 @@ final class PopupCardController {
         LinearLayout cell = new LinearLayout(act);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        cell.setPadding(dp(2), dp(5), dp(2), dp(5));
+        cell.setPadding(dp(2), dp(4), dp(2), dp(4));
 
         VectorGlyphView gv = new VectorGlyphView(act, glyphType, color, host.getDp());
         cell.addView(gv, new LinearLayout.LayoutParams(dp(17), dp(17)));
 
-        TextView tv = makeText(label, 10.6f, color, false);
-        tv.setGravity(Gravity.CENTER);
+        TextView tv = makeText(label, 10.4f, color, false);
         tv.setSingleLine(true);
         tv.setEllipsize(TextUtils.TruncateAt.END);
-        tv.setPadding(0, dp(4), 0, 0);
-        cell.addView(tv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        tv.setPadding(0, dp(3), 0, 0);
+        cell.addView(tv);
 
         cell.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        cell.setOnTouchListener((v, ev) -> {
-            int a = ev.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN) {
-                v.animate().scaleX(0.92f).scaleY(0.92f).alpha(0.72f).setDuration(65).start();
-            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(110).start();
-            }
-            return false;
-        });
         if (onClick != null) {
             cell.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -866,12 +614,9 @@ final class PopupCardController {
 
         String pkg = a.component != null ? a.component.getPackageName() : "";
         NotificationHubService.NotifItem notif = host.isInlineNotifEnabled()
-                ? NotificationHubService.getLatestForApp(pkg, a.user) : null;
+                ? NotificationHubService.latestByPkg.get(pkg) : null;
         if (notif != null) {
-            boolean isPrivate = NotificationHubService.isPackagePrivate(act, pkg);
-            String preview = isPrivate
-                    ? NotificationSummaryManager.maskIfPrivate(pkg, java.util.Collections.singleton(pkg), notif.title, notif.text, 1)
-                    : ((notif.title.isEmpty() ? "" : notif.title + "：") + notif.text);
+            String preview = (notif.title.isEmpty() ? "" : notif.title + "：") + notif.text;
             TextView subTv = makeText(preview, 11.3f, theme.textSecondary, false);
             subTv.setSingleLine(true);
             subTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -879,7 +624,7 @@ final class PopupCardController {
         }
         aRow.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        if (notif == null && NotificationHubService.hasUnreadForApp(pkg, a.user)) {
+        if (notif == null && NotificationHubService.activePackages.contains(pkg)) {
             View dot = new View(act);
             GradientDrawable dbg = new GradientDrawable();
             dbg.setShape(GradientDrawable.OVAL);
@@ -895,12 +640,10 @@ final class PopupCardController {
         return aRow;
     }
 
-    /** 单条通知微卡片：标题/摘要/相对时间、矢量 × 与右滑清除、常规动作胶囊、内联快捷回复与深度跳转。 */
-    private View buildPopupNotifRow(final NotificationHubService.NotifItem n, final MainActivity.AppEntry ownerApp) {
+    /** 单条通知微卡片：标题/摘要/相对时间、矢量 × 与右滑清除、常规动作胶囊、内联快捷回复。 */
+    private View buildPopupNotifRow(final NotificationHubService.NotifItem n) {
         final Activity act = host.getActivity();
         final AuroraTheme theme = host.getThemeObj();
-        final String ownerPkg = (ownerApp != null && ownerApp.component != null) ? ownerApp.component.getPackageName() : n.pkg;
-        final boolean isPrivate = NotificationHubService.isPackagePrivate(act, ownerPkg);
         final LinearLayout row = new LinearLayout(act);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setBackground(theme.subtleGhostPill(host.getDp(), 14));
@@ -911,24 +654,17 @@ final class PopupCardController {
         top.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout col = new LinearLayout(act);
         col.setOrientation(LinearLayout.VERTICAL);
-        if (isPrivate) {
-            TextView t = makeText("隐私通知内容已脱敏", 12.6f, theme.textPrimary, true);
+        if (n.title != null && !n.title.isEmpty()) {
+            TextView t = makeText(n.title, 12.8f, theme.textPrimary, true);
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.END);
             col.addView(t);
-            TextView b = makeText("轻点进入应用查看详情", 11.6f, theme.textSecondary, false);
-            col.addView(b);
-        } else {
-            if (n.title != null && !n.title.isEmpty()) {
-                TextView t = makeText(n.title, 12.8f, theme.textPrimary, true);
-                t.setSingleLine(true);
-                t.setEllipsize(TextUtils.TruncateAt.END);
-                col.addView(t);
-            }
-            if (n.text != null && !n.text.isEmpty()) {
-                TextView t = makeText(n.text, 12.2f, theme.textPrimary, false);
-                t.setMaxLines(2);
-                t.setEllipsize(TextUtils.TruncateAt.END);
-                col.addView(t);
-            }
+        }
+        if (n.text != null && !n.text.isEmpty()) {
+            TextView t = makeText(n.text, 12.2f, theme.textPrimary, false);
+            t.setMaxLines(2);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(t);
         }
         col.addView(makeText(NotificationHubService.formatRelativeTime(n.postTime), 10.6f, theme.textSecondary, false));
         top.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -940,7 +676,7 @@ final class PopupCardController {
         }
         row.addView(top);
 
-        if (!isPrivate && n.plainActions != null && !n.plainActions.isEmpty()) {
+        if (n.plainActions != null && !n.plainActions.isEmpty()) {
             LinearLayout caps = new LinearLayout(act);
             caps.setOrientation(LinearLayout.HORIZONTAL);
             caps.setPadding(0, dp(6), 0, 0);
@@ -951,8 +687,12 @@ final class PopupCardController {
                 cap.setSingleLine(true);
                 cap.setEllipsize(TextUtils.TruncateAt.END);
                 cap.setOnClickListener(v -> {
-                    boolean ok = NotificationHubService.sendPendingIntentCompat(act, nAct.actionIntent, null, v);
-                    Toast.makeText(act, ok ? ("已执行：" + nAct.title) : "操作已失效", Toast.LENGTH_SHORT).show();
+                    try {
+                        nAct.actionIntent.send();
+                        Toast.makeText(act, "已执行：" + nAct.title, Toast.LENGTH_SHORT).show();
+                    } catch (Throwable t) {
+                        Toast.makeText(act, "操作已失效", Toast.LENGTH_SHORT).show();
+                    }
                     dismiss(true);
                 });
                 LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(
@@ -963,7 +703,7 @@ final class PopupCardController {
             row.addView(caps);
         }
 
-        if (!isPrivate && NotificationHubService.getQuickReplyAction(n) != null) {
+        if (NotificationHubService.getQuickReplyAction(n) != null) {
             LinearLayout replyRow = new LinearLayout(act);
             replyRow.setOrientation(LinearLayout.HORIZONTAL);
             replyRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -974,13 +714,12 @@ final class PopupCardController {
             replyIn.setHintTextColor((theme.textSecondary & 0x00FFFFFF) | 0x88000000);
             replyIn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f);
             replyIn.setSingleLine(true);
-            replyIn.setImeOptions(EditorInfo.IME_ACTION_SEND);
             replyIn.setBackground(null);
             replyIn.setPadding(0, dp(4), dp(6), dp(4));
             replyRow.addView(replyIn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             TextView send = makeText("发送", 12.5f, theme.accent, true);
             send.setPadding(dp(8), dp(4), dp(6), dp(4));
-            final Runnable sendAction = () -> {
+            send.setOnClickListener(v -> {
                 String msg = replyIn.getText().toString().trim();
                 if (msg.isEmpty()) return;
                 if (NotificationHubService.sendQuickReply(act, n, msg)) {
@@ -989,28 +728,21 @@ final class PopupCardController {
                 } else {
                     Toast.makeText(act, "回复失败，请进入应用回复", Toast.LENGTH_SHORT).show();
                 }
-            };
-            replyIn.setOnEditorActionListener((v, actionId, event) -> {
-                boolean submit = actionId == EditorInfo.IME_ACTION_SEND
-                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN);
-                if (submit) {
-                    sendAction.run();
-                    return true;
-                }
-                return false;
             });
-            send.setOnClickListener(v -> sendAction.run());
             replyRow.addView(send);
             row.addView(replyRow);
         }
 
-        row.setOnClickListener(v -> {
-            dismiss(true);
-            boolean opened = NotificationHubService.openNotificationItem(act, n, v);
-            if (!opened && ownerApp != null) {
-                host.launchApp(ownerApp, v);
-            }
-        });
+        if (n.contentIntent != null) {
+            row.setOnClickListener(v -> {
+                try {
+                    n.contentIntent.send();
+                    dismiss(true);
+                } catch (Throwable t) {
+                    Toast.makeText(act, "通知跳转已失效", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
         if (n.isClearable) attachSwipeToDismiss(row, n);
         return row;
     }
@@ -1081,7 +813,6 @@ final class PopupCardController {
         card.setVerticalScrollBarEnabled(false);
         card.setOverScrollMode(View.OVER_SCROLL_NEVER);
         card.setBackground(popupCardBackground());
-        card.setElevation(dp(14));
         card.setClipToOutline(true);
         card.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
         card.setClickable(true);
@@ -1192,50 +923,17 @@ final class PopupCardController {
         root.addView(scrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         activeScrim = scrim;
-        activeCard = card;
         applyBackdropBlur(true);
-        host.onPopupVisibilityChanged(true);
 
         card.setPivotX(0f);
         card.setPivotY(Math.max(0f, Math.min(curMetrics[1], anchorTop + anchorH * 0.5f - curMetrics[0])));
-        card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        card.setScaleX(0.88f);
-        card.setScaleY(0.88f);
-        card.setTranslationX(-dp(14));
+        card.setScaleX(0.92f);
+        card.setScaleY(0.92f);
+        card.setTranslationX(-dp(10));
         card.setAlpha(0f);
         scrim.setAlpha(0f);
-        scrim.animate().alpha(1f).setDuration(165).start();
-        card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(210)
-                .setInterpolator(new PathInterpolator(0.20f, 0.95f, 0.28f, 1.0f))
-                .withEndAction(() -> card.setLayerType(View.LAYER_TYPE_NONE, null))
-                .start();
-    }
-
-    private void toggleToolsPanelAnimated(final View panel, final View glyphIcon, final Runnable relayout, AuroraTheme theme) {
-        final boolean nextVis = panel.getVisibility() != View.VISIBLE;
-        if (glyphIcon instanceof VectorGlyphView) {
-            ((VectorGlyphView) glyphIcon).setColor(nextVis ? theme.accent : theme.textSecondary);
-        }
-        panel.animate().cancel();
-        if (nextVis) {
-            panel.setVisibility(View.VISIBLE);
-            panel.setAlpha(0f);
-            panel.setTranslationY(-dp(6));
-            if (relayout != null) relayout.run();
-            panel.animate().alpha(1f).translationY(0f)
-                    .setDuration(165)
-                    .setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f))
-                    .start();
-        } else {
-            panel.animate().alpha(0f).translationY(-dp(4))
-                    .setDuration(120)
-                    .withEndAction(() -> {
-                        panel.setVisibility(View.GONE);
-                        panel.setAlpha(1f);
-                        panel.setTranslationY(0f);
-                        if (relayout != null) relayout.run();
-                    })
-                    .start();
-        }
+        scrim.animate().alpha(1f).setDuration(145).start();
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(180)
+                .setInterpolator(new DecelerateInterpolator(1.6f)).start();
     }
 }

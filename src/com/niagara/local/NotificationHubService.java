@@ -1,20 +1,16 @@
 package com.niagara.local;
 
-import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.RemoteInput;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Parcelable;
-import android.os.UserHandle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
-import android.view.View;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -28,49 +24,25 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 本地通知中心服务 (v2.9.1 深度应用内联动版)：
- * - 为应用行提供未读通知圆点、聚合消息数量、MessagingStyle/InboxStyle 最新单条消息预览、一键消除通知、快捷回复及媒体会话权限；
- * - 适配 Android 14/15 (API 34+) PendingIntent 后台启动授权（BAL），点击桌面通知直达应用内具体聊天或详情页；
- * - 严格隔离应用分身 (UserHandle) 与媒体/常驻伪通知，并支持点击自动消通知与返回桌面实时校准。
+ * 本地通知中心服务 (v3.1.0 ColorOS 17 后台零唤醒与断连自愈版)：
+ * - 桌面不可见时（launcherVisible=false）仅置 snapshotDirty=true 立即返回，零 IPC、零正则扫描、零 UI 唤醒；
+ * - 回到桌面瞬间单次合并重建快照，前台高频通知 180ms 防抖合并；
+ * - 修复 onListenerDisconnected() 误清 uiCallback 导致重连后通知永久失灵的问题，并支持 requestRebind 一键自愈。
  */
 public class NotificationHubService extends NotificationListenerService {
 
     static final class NotifItem {
         String pkg;
         String key;
-        UserHandle user;
         String title;
         String text;
         long postTime;
         boolean isClearable;
-        boolean autoCancel;
         PendingIntent contentIntent;
         Notification.Action quickReplyAction;
         /** 不含 RemoteInput 的常规动作（标记已读/暂停等），至多保留 2 个供 Pop-up 渲染为胶囊钮。 */
         List<Notification.Action> plainActions = Collections.emptyList();
     }
-
-    static final class NotifScope {
-        final String pkg;
-        final UserHandle user;
-        final long latestPostTime;
-
-        NotifScope(String pkg, UserHandle user, long latestPostTime) {
-            this.pkg = pkg;
-            this.user = user;
-            this.latestPostTime = latestPostTime;
-        }
-    }
-
-    private static final Handler REBUILD_HANDLER = new Handler(Looper.getMainLooper());
-    private static final long REBUILD_DEBOUNCE_MS = 120L;
-    private final Runnable debouncedRebuildTask = () -> {
-        AppExecutors.getInstance().computation().execute(() -> {
-            try {
-                rebuildSnapshot();
-            } catch (Throwable ignored) {}
-        });
-    };
 
     static volatile Set<String> activePackages = Collections.emptySet();
     static volatile Map<String, NotifItem> latestByPkg = Collections.emptyMap();
@@ -82,7 +54,45 @@ public class NotificationHubService extends NotificationListenerService {
     static volatile Runnable uiCallback;
     static volatile NotificationHubService instance;
 
+    private static volatile boolean launcherVisible = false;
+    private static volatile boolean snapshotDirty = true;
+    private static final long FOREGROUND_DEBOUNCE_MS = 180L;
+
+    private final Handler coalesceHandler = new Handler(Looper.getMainLooper());
+    private final Runnable debouncedRebuildTask = this::rebuildSnapshot;
+
     private static final Pattern TEMP_PATTERN = Pattern.compile("(-?\\d{1,2})\\s*[°℃]");
+
+    static boolean isConnected() {
+        return instance != null;
+    }
+
+    /** 通知服务可见性门控：切回前台且存在脏标记时单次合并刷新；退后台立即取消待定防抖任务。 */
+    static void setLauncherVisible(boolean visible) {
+        launcherVisible = visible;
+        NotificationHubService s = instance;
+        if (s == null) return;
+        if (!visible) {
+            s.coalesceHandler.removeCallbacks(s.debouncedRebuildTask);
+            return;
+        }
+        if (snapshotDirty) {
+            s.coalesceHandler.removeCallbacks(s.debouncedRebuildTask);
+            s.coalesceHandler.post(s.debouncedRebuildTask);
+        }
+    }
+
+    /** 请求系统重新绑定通知监听服务（API 24+，用于 ColorOS 临时回收/断连后的快速自愈）。 */
+    static boolean requestRebindSafe(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            NotificationListenerService.requestRebind(
+                    new ComponentName(ctx.getApplicationContext(), NotificationHubService.class));
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
 
     private static boolean isWeatherNotification(String pkg, String title, String text) {
         String combined = ((title == null ? "" : title) + " " + (text == null ? "" : text));
@@ -125,92 +135,21 @@ public class NotificationHubService extends NotificationListenerService {
         return clean;
     }
 
-    private static boolean userMatches(UserHandle notifUser, UserHandle appUser) {
-        if (notifUser == null || appUser == null) return true;
-        return notifUser.equals(appUser);
-    }
-
-    private static String scopeKey(String pkg, UserHandle u) {
-        return pkg + "#" + (u != null ? u.hashCode() : 0);
-    }
-
-    private static void extractRichTitleAndText(Notification n, Bundle ex, String[] outTitleText) {
-        CharSequence t = ex == null ? null : ex.getCharSequence(Notification.EXTRA_TITLE);
-        CharSequence tx = ex == null ? null : ex.getCharSequence(Notification.EXTRA_TEXT);
-        CharSequence bigTx = ex == null ? null : ex.getCharSequence(Notification.EXTRA_BIG_TEXT);
-        CharSequence subTx = ex == null ? null : ex.getCharSequence(Notification.EXTRA_SUB_TEXT);
-        String titleStr = t == null ? "" : t.toString().trim();
-        String textStr = tx == null ? "" : tx.toString().trim();
-
-        // 优先提取 MessagingStyle 最新一条对话消息（微信/Telegram/短信等）
-        if (ex != null) {
-            try {
-                Parcelable[] msgs = ex.getParcelableArray(Notification.EXTRA_MESSAGES);
-                if (msgs != null && msgs.length > 0) {
-                    for (int i = msgs.length - 1; i >= 0; i--) {
-                        if (!(msgs[i] instanceof Bundle)) continue;
-                        Bundle mb = (Bundle) msgs[i];
-                        CharSequence mText = mb.getCharSequence("text");
-                        if (mText == null || mText.toString().trim().isEmpty()) continue;
-                        String latestMsg = mText.toString().trim();
-                        String sender = "";
-                        CharSequence senderCs = mb.getCharSequence("sender");
-                        if (senderCs != null && senderCs.length() > 0) {
-                            sender = senderCs.toString().trim();
-                        } else if (Build.VERSION.SDK_INT >= 28) {
-                            try {
-                                android.app.Person person = mb.getParcelable("sender_person");
-                                if (person != null && person.getName() != null) {
-                                    sender = person.getName().toString().trim();
-                                }
-                            } catch (Throwable ignored) {}
-                        }
-                        if (titleStr.isEmpty() && !sender.isEmpty()) {
-                            titleStr = sender;
-                            textStr = latestMsg;
-                        } else if (!sender.isEmpty() && !sender.equals(titleStr) && !latestMsg.startsWith(sender + ":") && !latestMsg.startsWith(sender + "：")) {
-                            textStr = sender + "：" + latestMsg;
-                        } else {
-                            textStr = latestMsg;
-                        }
-                        break;
-                    }
-                }
-            } catch (Throwable ignored) {}
-
-            // 其次尝试 InboxStyle 末行（聚合多条消息时展示最新一行）
-            if (textStr.isEmpty()) {
-                try {
-                    CharSequence[] lines = ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
-                    if (lines != null && lines.length > 0) {
-                        for (int i = lines.length - 1; i >= 0; i--) {
-                            if (lines[i] != null && !lines[i].toString().trim().isEmpty()) {
-                                textStr = lines[i].toString().trim();
-                                break;
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-
-        if (textStr.isEmpty() && bigTx != null) textStr = bigTx.toString().trim();
-        if (textStr.isEmpty() && subTx != null) textStr = subTx.toString().trim();
-        if (titleStr.isEmpty() && n.tickerText != null) titleStr = n.tickerText.toString().trim();
-        outTitleText[0] = titleStr;
-        outTitleText[1] = textStr;
-    }
-
     @Override
     public void onListenerConnected() {
         instance = this;
-        rebuildSnapshot();
+        snapshotDirty = true;
+        if (launcherVisible) {
+            coalesceHandler.removeCallbacks(debouncedRebuildTask);
+            rebuildSnapshot();
+        }
     }
 
     @Override
     public void onListenerDisconnected() {
-        REBUILD_HANDLER.removeCallbacks(debouncedRebuildTask);
+        coalesceHandler.removeCallbacks(debouncedRebuildTask);
         instance = null;
+        snapshotDirty = true;
         activePackages = Collections.emptySet();
         latestByPkg = Collections.emptyMap();
         allByPkg = Collections.emptyMap();
@@ -218,87 +157,39 @@ public class NotificationHubService extends NotificationListenerService {
         weatherSummary = "";
         weatherPackage = "";
         weatherIntent = null;
-        notifyLauncher();
-    }
-
-    private static boolean shouldIgnoreOngoingNoise(StatusBarNotification sbn) {
-        if (sbn == null || !sbn.isOngoing()) return false;
-        Notification n = sbn.getNotification();
-        if (n == null || n.extras == null) return true;
-        String[] tt = new String[2];
-        extractRichTitleAndText(n, n.extras, tt);
-        if (isWeatherNotification(sbn.getPackageName(), tt[0], tt[1])) return false;
-        return !sbn.getPackageName().equals(weatherPackage);
-    }
-
-    private void scheduleDebouncedRebuild() {
-        REBUILD_HANDLER.removeCallbacks(debouncedRebuildTask);
-        REBUILD_HANDLER.postDelayed(debouncedRebuildTask, REBUILD_DEBOUNCE_MS);
+        // 保留 uiCallback 不置空，确保系统重连后无需重启桌面即可自动恢复通知同步
+        if (launcherVisible) {
+            notifyLauncher();
+        }
+        requestRebindSafe(this);
     }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
-        if (shouldIgnoreOngoingNoise(sbn)) return;
-        if (tryBatchNotification(sbn)) return;
-        scheduleDebouncedRebuild();
-    }
-
-    private boolean tryBatchNotification(StatusBarNotification sbn) {
-        if (sbn == null) return false;
-        if (!NotificationSummaryManager.isEnabled(this)) return false;
-        Notification n = sbn.getNotification();
-        if (n == null) return false;
-        if ((n.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0
-                || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
-            return false;
-        }
-        Bundle ex = n.extras;
-        if (ex != null && ex.containsKey(Notification.EXTRA_MEDIA_SESSION)) return false;
-        String[] tt = new String[2];
-        extractRichTitleAndText(n, ex, tt);
-        if (isWeatherNotification(sbn.getPackageName(), tt[0], tt[1])) return false;
-        if (tt[0].isEmpty() && tt[1].isEmpty()) return false;
-        Set<String> whitelist = NotificationSummaryManager.getEffectiveWhitelist(this);
-        if (!NotificationSummaryManager.shouldBatch(true, sbn.isClearable(), sbn.isOngoing(),
-                n.category, sbn.getPackageName(), whitelist)) {
-            return false;
-        }
-        long when = n.when > 0 ? n.when : sbn.getPostTime();
-        NotificationSummaryManager.recordBatched(this, sbn.getPackageName(), tt[0], tt[1], when);
-        try {
-            cancelNotification(sbn.getKey());
-        } catch (Throwable ignored) {}
-        notifyLauncher();
-        return true;
-    }
-
-    static boolean isPackagePrivate(Context ctx, String pkg) {
-        return NotificationSummaryManager.isPackagePrivate(ctx, pkg);
+        scheduleRebuildOrMarkDirty();
     }
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
-        if (shouldIgnoreOngoingNoise(sbn)) return;
-        scheduleDebouncedRebuild();
+        scheduleRebuildOrMarkDirty();
     }
 
-    /** 回到桌面时由后台线程主动重校验系统当前活跃通知，防止应用内已读后桌面残留旧通知。 */
-    static void refreshSnapshotAsync() {
-        final NotificationHubService s = instance;
-        if (s == null) return;
-        AppExecutors.getInstance().computation().execute(() -> {
-            try {
-                s.rebuildSnapshot();
-            } catch (Throwable ignored) {}
-        });
+    private void scheduleRebuildOrMarkDirty() {
+        snapshotDirty = true;
+        if (!launcherVisible) {
+            coalesceHandler.removeCallbacks(debouncedRebuildTask);
+            return;
+        }
+        coalesceHandler.removeCallbacks(debouncedRebuildTask);
+        coalesceHandler.postDelayed(debouncedRebuildTask, FOREGROUND_DEBOUNCE_MS);
     }
 
     private void rebuildSnapshot() {
+        snapshotDirty = false;
         Set<String> pkgs = new HashSet<>();
         Map<String, NotifItem> latestMap = new HashMap<>();
         Map<String, List<NotifItem>> listMap = new HashMap<>();
         Map<String, Integer> counts = new HashMap<>();
-        Map<String, PendingIntent> summaryIntents = new HashMap<>();
 
         String ongoingWeatherText = "";
         String ongoingWeatherPkg = "";
@@ -306,7 +197,6 @@ public class NotificationHubService extends NotificationListenerService {
         String regularWeatherText = "";
         String regularWeatherPkg = "";
         PendingIntent regularWeatherPi = null;
-        String[] titleText = new String[2];
         try {
             StatusBarNotification[] list = getActiveNotifications();
             if (list != null) {
@@ -314,9 +204,15 @@ public class NotificationHubService extends NotificationListenerService {
                     Notification n = sbn.getNotification();
                     if (n == null) continue;
                     Bundle ex = n.extras;
-                    extractRichTitleAndText(n, ex, titleText);
-                    String titleStr = titleText[0];
-                    String textStr = titleText[1];
+                    CharSequence t = ex == null ? null : ex.getCharSequence(Notification.EXTRA_TITLE);
+                    CharSequence tx = ex == null ? null : ex.getCharSequence(Notification.EXTRA_TEXT);
+                    CharSequence bigTx = ex == null ? null : ex.getCharSequence(Notification.EXTRA_BIG_TEXT);
+                    CharSequence subTx = ex == null ? null : ex.getCharSequence(Notification.EXTRA_SUB_TEXT);
+                    String titleStr = t == null ? "" : t.toString();
+                    String textStr = tx == null ? "" : tx.toString();
+                    if (textStr.isEmpty() && bigTx != null) textStr = bigTx.toString();
+                    if (textStr.isEmpty() && subTx != null) textStr = subTx.toString();
+                    if (titleStr.isEmpty() && n.tickerText != null) titleStr = n.tickerText.toString();
 
                     if (isWeatherNotification(sbn.getPackageName(), titleStr, textStr)) {
                         String badge = formatWeatherBadge(titleStr, textStr);
@@ -334,32 +230,19 @@ public class NotificationHubService extends NotificationListenerService {
                     }
 
                     if (sbn.isOngoing()) continue;
-                    if ((n.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0) continue;
-                    if (Notification.CATEGORY_TRANSPORT.equals(n.category)) continue;
-                    if (ex != null && ex.containsKey(Notification.EXTRA_MEDIA_SESSION)) continue;
-
                     String pkgName = sbn.getPackageName();
-                    UserHandle sbnUser = sbn.getUser();
-                    if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
-                        if (n.contentIntent != null) {
-                            summaryIntents.put(scopeKey(pkgName, sbnUser), n.contentIntent);
-                        }
-                        continue;
-                    }
-                    if (titleStr.isEmpty() && textStr.isEmpty()) continue;
-
                     pkgs.add(pkgName);
+                    if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) continue;
+                    if (t == null && tx == null) continue;
 
                     long when = n.when > 0 ? n.when : sbn.getPostTime();
                     NotifItem item = new NotifItem();
                     item.pkg = pkgName;
                     item.key = sbn.getKey();
-                    item.user = sbnUser;
                     item.title = titleStr;
                     item.text = textStr;
                     item.postTime = when;
                     item.isClearable = sbn.isClearable();
-                    item.autoCancel = (n.flags & Notification.FLAG_AUTO_CANCEL) != 0;
                     item.contentIntent = n.contentIntent;
                     if (n.actions != null) {
                         List<Notification.Action> plain = null;
@@ -398,15 +281,9 @@ public class NotificationHubService extends NotificationListenerService {
 
         for (Map.Entry<String, List<NotifItem>> entry : listMap.entrySet()) {
             List<NotifItem> bucket = entry.getValue();
-            for (NotifItem item : bucket) {
-                if (item.contentIntent == null) {
-                    PendingIntent fallbackPi = summaryIntents.get(scopeKey(item.pkg, item.user));
-                    if (fallbackPi != null) item.contentIntent = fallbackPi;
-                }
-            }
             Collections.sort(bucket, (a, b) -> Long.compare(b.postTime, a.postTime));
-            if (bucket.size() > 8) {
-                entry.setValue(new ArrayList<>(bucket.subList(0, 8)));
+            if (bucket.size() > 5) {
+                entry.setValue(new ArrayList<>(bucket.subList(0, 5)));
             }
         }
 
@@ -441,119 +318,14 @@ public class NotificationHubService extends NotificationListenerService {
         }
     }
 
-    // ---------- Android 14/15 PendingIntent 后台跳转授权与深度打开 ----------
-
-    private static Bundle buildLaunchOptionsBundle(View sourceView) {
-        try {
-            ActivityOptions ao;
-            if (sourceView != null && sourceView.getWidth() > 0 && sourceView.getHeight() > 0) {
-                ao = ActivityOptions.makeClipRevealAnimation(
-                        sourceView, 0, 0, sourceView.getWidth(), sourceView.getHeight());
-            } else {
-                ao = ActivityOptions.makeBasic();
-            }
-            if (Build.VERSION.SDK_INT >= 34) {
-                ao.setPendingIntentBackgroundActivityStartMode(
-                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
-            } else if (Build.VERSION.SDK_INT >= 33) {
-                try {
-                    ActivityOptions.class
-                            .getMethod("setPendingIntentBackgroundActivityLaunchAllowed", boolean.class)
-                            .invoke(ao, Boolean.TRUE);
-                } catch (Throwable ignored) {}
-            }
-            return ao.toBundle();
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    /** 兼容 Android 14/15 BAL 策略的 PendingIntent 发送工具，支持揭露动画与应用内深链跳转。 */
-    static boolean sendPendingIntentCompat(Context ctx, PendingIntent pi, Intent fillInIntent, View sourceView) {
-        if (pi == null) return false;
-        try {
-            Bundle opts = buildLaunchOptionsBundle(sourceView);
-            if (Build.VERSION.SDK_INT >= 23 && opts != null) {
-                pi.send(ctx, 0, fillInIntent, null, null, null, opts);
-            } else if (ctx != null && fillInIntent != null) {
-                pi.send(ctx, 0, fillInIntent);
-            } else {
-                pi.send();
-            }
-            return true;
-        } catch (Throwable t) {
-            try {
-                if (ctx != null && fillInIntent != null) pi.send(ctx, 0, fillInIntent);
-                else pi.send();
-                return true;
-            } catch (Throwable ignored) {
-                return false;
-            }
-        }
-    }
-
-    /** 打开单条通知对应的应用内页面，若通知带 FLAG_AUTO_CANCEL 则同步消除桌面残留。 */
-    static boolean openNotificationItem(Context ctx, NotifItem item, View sourceView) {
-        if (item == null || item.contentIntent == null) return false;
-        boolean sent = sendPendingIntentCompat(ctx, item.contentIntent, null, sourceView);
-        if (sent && item.autoCancel && item.isClearable && item.key != null) {
-            dismissNotification(item.key);
-        }
-        return sent;
-    }
-
-    // ---------- 应用/分身感知的通知查询与清除接口 ----------
+    // ---------- v2.6.0 Pop-up 浮层辅助：查询 / 清除 / 快捷回复 ----------
 
     /** 按包名获取当前未被清除的活跃通知（最新在前，至多 5 条）。永不返回 null，返回只读快照。 */
     static List<NotifItem> getAllByPackage(String pkg) {
-        return getAllForApp(pkg, null);
-    }
-
-    /** 按包名 + 用户分身获取活跃通知（最新在前，至多 5 条）。 */
-    static List<NotifItem> getAllForApp(String pkg, UserHandle user) {
-        if (pkg == null || pkg.isEmpty()) return Collections.emptyList();
+        if (pkg == null) return Collections.emptyList();
         List<NotifItem> list = allByPkg.get(pkg);
         if (list == null || list.isEmpty()) return Collections.emptyList();
-        List<NotifItem> out = new ArrayList<>();
-        for (NotifItem it : list) {
-            if (it != null && userMatches(it.user, user)) {
-                out.add(it);
-                if (out.size() >= 5) break;
-            }
-        }
-        return out.isEmpty() ? Collections.<NotifItem>emptyList() : Collections.unmodifiableList(out);
-    }
-
-    static NotifItem getLatestForApp(String pkg, UserHandle user) {
-        if (pkg == null || pkg.isEmpty()) return null;
-        if (user == null) return latestByPkg.get(pkg);
-        List<NotifItem> list = allByPkg.get(pkg);
-        if (list == null || list.isEmpty()) return null;
-        for (NotifItem it : list) {
-            if (it != null && userMatches(it.user, user)) return it;
-        }
-        return null;
-    }
-
-    static int getCountForApp(String pkg, UserHandle user) {
-        if (pkg == null || pkg.isEmpty()) return 0;
-        if (user == null) {
-            Integer c = countByPkg.get(pkg);
-            return c != null ? c : 0;
-        }
-        List<NotifItem> list = allByPkg.get(pkg);
-        if (list == null || list.isEmpty()) return 0;
-        int c = 0;
-        for (NotifItem it : list) {
-            if (it != null && userMatches(it.user, user)) c++;
-        }
-        return c;
-    }
-
-    static boolean hasUnreadForApp(String pkg, UserHandle user) {
-        if (pkg == null || pkg.isEmpty()) return false;
-        if (user == null) return activePackages.contains(pkg);
-        return getLatestForApp(pkg, user) != null;
+        return Collections.unmodifiableList(new ArrayList<>(list));
     }
 
     /** 根据通知 Key 主动清除，并立即在本地快照中剔除，让桌面行摘要/计数即时刷新（系统回调随后会校准）。 */
@@ -607,7 +379,8 @@ public class NotificationHubService extends NotificationListenerService {
                 }
             }
             RemoteInput.addResultsToIntent(ris, fill, results);
-            return sendPendingIntentCompat(ctx, pi, fill, null);
+            pi.send(ctx, 0, fill);
+            return true;
         } catch (Throwable t) {
             return false;
         }
@@ -626,63 +399,43 @@ public class NotificationHubService extends NotificationListenerService {
 
     /** 返回该应用当前是否存在至少一条可清除的未读通知。 */
     static boolean hasClearableNotifications(String pkg) {
-        return hasClearableForApp(pkg, null);
-    }
-
-    static boolean hasClearableForApp(String pkg, UserHandle user) {
-        if (pkg == null || pkg.isEmpty()) return false;
+        if (pkg == null) return false;
         List<NotifItem> items = allByPkg.get(pkg);
         if (items == null || items.isEmpty()) return false;
         for (NotifItem it : items) {
-            if (it != null && it.isClearable && userMatches(it.user, user)) return true;
+            if (it != null && it.isClearable) return true;
         }
         return false;
     }
 
-    /** 返回当前拥有可清除未读通知的 (包名, UserHandle) 列表，按最新消息时间倒序排列（支持主号与分身独立浮现）。 */
-    static List<NotifScope> getNotifiedScopesOrderedByTime() {
+    /** 返回当前拥有可清除未读通知的包名列表，按最新消息时间倒序排列（供首页动态通知浮现使用）。 */
+    static List<String> getNotifiedPackagesOrderedByTime() {
         Map<String, List<NotifItem>> src = allByPkg;
         if (src == null || src.isEmpty()) return Collections.emptyList();
-        Map<String, NotifItem> newestPerScope = new HashMap<>();
+        List<NotifItem> newestPerPkg = new ArrayList<>();
         for (Map.Entry<String, List<NotifItem>> e : src.entrySet()) {
             List<NotifItem> items = e.getValue();
             if (items == null || items.isEmpty()) continue;
+            NotifItem best = null;
             for (NotifItem it : items) {
-                if (it == null || !it.isClearable || it.pkg == null) continue;
-                String sk = scopeKey(it.pkg, it.user);
-                NotifItem prev = newestPerScope.get(sk);
-                if (prev == null || it.postTime > prev.postTime) {
-                    newestPerScope.put(sk, it);
+                if (it != null && it.isClearable) {
+                    if (best == null || it.postTime > best.postTime) {
+                        best = it;
+                    }
                 }
             }
+            if (best != null) newestPerPkg.add(best);
         }
-        if (newestPerScope.isEmpty()) return Collections.emptyList();
-        List<NotifItem> sorted = new ArrayList<>(newestPerScope.values());
-        Collections.sort(sorted, (a, b) -> Long.compare(b.postTime, a.postTime));
-        List<NotifScope> out = new ArrayList<>(sorted.size());
-        for (NotifItem it : sorted) {
-            out.add(new NotifScope(it.pkg, it.user, it.postTime));
-        }
-        return out;
-    }
-
-    /** 返回当前拥有可清除未读通知的包名列表，按最新消息时间倒序排列（供兼容调用）。 */
-    static List<String> getNotifiedPackagesOrderedByTime() {
-        List<NotifScope> scopes = getNotifiedScopesOrderedByTime();
-        if (scopes.isEmpty()) return Collections.emptyList();
-        List<String> pkgs = new ArrayList<>(scopes.size());
-        Set<String> seen = new HashSet<>();
-        for (NotifScope s : scopes) {
-            if (s.pkg != null && seen.add(s.pkg)) pkgs.add(s.pkg);
+        if (newestPerPkg.isEmpty()) return Collections.emptyList();
+        Collections.sort(newestPerPkg, (a, b) -> Long.compare(b.postTime, a.postTime));
+        List<String> pkgs = new ArrayList<>(newestPerPkg.size());
+        for (NotifItem it : newestPerPkg) {
+            if (it.pkg != null) pkgs.add(it.pkg);
         }
         return pkgs;
     }
 
     static int cancelAllForPackage(String pkg) {
-        return cancelAllForApp(pkg, null);
-    }
-
-    static int cancelAllForApp(String pkg, UserHandle user) {
         NotificationHubService s = instance;
         if (s == null || pkg == null) return 0;
         List<NotifItem> items = allByPkg.get(pkg);
@@ -690,7 +443,7 @@ public class NotificationHubService extends NotificationListenerService {
         int cleared = 0;
         Set<String> clearedKeys = new HashSet<>();
         for (NotifItem it : items) {
-            if (it != null && it.isClearable && it.key != null && userMatches(it.user, user)) {
+            if (it != null && it.isClearable && it.key != null) {
                 try {
                     s.cancelNotification(it.key);
                     clearedKeys.add(it.key);
