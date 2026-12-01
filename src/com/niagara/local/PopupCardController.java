@@ -80,6 +80,7 @@ final class PopupCardController {
         void openReorderFolderApps(int folderIdx);
         boolean toggleFolderTapLaunchFirst(int folderIdx);
         void deleteFolder(int folderIdx);
+        void onPopupVisibilityChanged(boolean showing);
     }
 
     private final Host host;
@@ -99,13 +100,14 @@ final class PopupCardController {
         if (scrim == null) return;
         activeScrim = null;
         applyBackdropBlur(false);
+        host.onPopupVisibilityChanged(false);
         host.hideSoftKeyboard();
         final Runnable remove = () -> {
             ViewGroup p = (ViewGroup) scrim.getParent();
             if (p != null) p.removeView(scrim);
         };
         if (animate) {
-            scrim.animate().alpha(0f).setDuration(120).withEndAction(remove).start();
+            scrim.animate().alpha(0f).setDuration(120).withLayer().withEndAction(remove).start();
         } else {
             scrim.animate().cancel();
             remove.run();
@@ -816,12 +818,14 @@ final class PopupCardController {
         card.setClipToOutline(true);
         card.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
         card.setClickable(true);
+        card.setElevation(dp(28));
         card.addView(content, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final FrameLayout scrim = new FrameLayout(act);
         scrim.setBackgroundColor(theme.isLight ? 0x16000000 : 0x2E000000);
         scrim.setClickable(true);
+        scrim.setElevation(dp(24));
         scrim.setOnClickListener(v -> dismiss(true));
 
         final int rootW = root.getWidth() > 0 ? root.getWidth() : act.getResources().getDisplayMetrics().widthPixels;
@@ -916,13 +920,15 @@ final class PopupCardController {
             if (imeBot > dp(100) && cardBottom > visibleBottom) {
                 shiftY = -Math.min(cardBottom - visibleBottom, Math.max(0, curMetrics[0] - availTop));
             }
-            card.animate().translationY(shiftY).setDuration(140).start();
+            card.animate().translationY(shiftY).setDuration(140).withLayer().start();
             return insets;
         });
 
         root.addView(scrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        scrim.bringToFront();
         activeScrim = scrim;
+        host.onPopupVisibilityChanged(true);
         applyBackdropBlur(true);
 
         card.setPivotX(0f);
@@ -932,8 +938,9 @@ final class PopupCardController {
         card.setTranslationX(-dp(10));
         card.setAlpha(0f);
         scrim.setAlpha(0f);
-        scrim.animate().alpha(1f).setDuration(145).start();
-        card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(180)
-                .setInterpolator(new DecelerateInterpolator(1.6f)).start();
+        scrim.animate().alpha(1f).setDuration(145).withLayer().start();
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(185)
+                .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                .withLayer().start();
     }
 }

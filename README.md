@@ -1,10 +1,20 @@
-# 极简桌面 (Minimalist Launcher · v3.1.0)
+# 极简桌面 (Minimalist Launcher · v3.1.1)
 
-一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持首页一体流（Unified Stream）、ColorOS 17 风格折叠堆叠后台、底部流体滑条快启最后关闭应用、App Pop-up 关联子应用集合、动态未读通知浮现、自适应流体字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
+一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、底部直呼系统原生多任务后台与流体滑条快启最近应用、App Pop-up 关联子应用集合、动态未读通知浮现、自适应流体字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
 
-## v3.1.0 新特性（基于 v2.9.0 精简基线 · ColorOS 17 折叠堆叠后台、底部快启与后台控制深度优化）
-- **ColorOS 17 折叠/堆叠式后台应用视图 ([`StackedRecentsOverlay`](src/com/niagara/local/StackedRecentsOverlay.java))**：扑克/折扇透视层叠与 120Hz 跟手横滑翻阅，卡片采用凝光液态玻璃底衬并内嵌实时未读消息预览与快捷动作胶囊；支持上滑划掉关闭、下拉锁定保护防清理，底部 ColorOS 17 浮岛导航栏支持一键清理与无缝切入系统原生多任务。
-- **ColorOS 17 底部流体滑条快启 ([`BottomQuickDockBar`](src/com/niagara/local/BottomQuickDockBar.java) + [`RecentAppsTracker`](src/com/niagara/local/RecentAppsTracker.java))**：位于系统导航栏正上方防手势冲突，左右轻滑实时展开流体预览浮岛，0 延迟秒启「最后关闭 / 刚离开的应用」并支持继续横拖切换最近队列；向上轻滑直达折叠堆叠后台；可选开启「使用情况访问权限」在前台按需同步跨应用真实切换顺序（零后台轮询）。
+## v3.1.1 新特性（关键视觉 Bug 修复 · 底部直呼系统原生后台 · 120Hz 丝滑度深度优化）
+- **底部直呼系统原生多任务后台（移除自绘堆叠冗余层）**：移除自绘 `StackedRecentsOverlay`，精简内存与绘制链路；[`BottomQuickDockBar`](src/com/niagara/local/BottomQuickDockBar.java) 收窄为低存在感轻量微胶囊（消除与系统手势白条叠成「双横条」的杂乱感），上滑/轻点通过零事件唤醒无障碍服务直接呼出 ColorOS 17 系统原生真实缩略图堆叠后台，同时完整保留左右滑动秒启「最后关闭 / 刚离开」应用浮岛。
+- **关键 UI 渲染 Bug 修复**：
+  - 修复右侧字母波浪导轨滑动联动时应用图标左侧边缘被裁切的问题（容器禁用子项裁切、缩放锚点改为左边缘 `pivotX=0`、安全区微推且移除独立图标左移）；
+  - 修复全部应用列表上滑时首行顶入状态栏并与时间/流体云重叠的问题（`workspaceMainColumn` 在状态栏下方精准裁切并叠加顶部柔和渐隐边缘）；
+  - 修复长按弹出 App Pop-up 卡片时右下角悬浮圆钮遮挡「卸载」按钮且未随背景模糊的问题（提升 Pop-up 遮罩与卡片 `elevation`、将波浪导轨纳入模糊目标并在 Pop-up 展开期间优雅淡出悬浮圆钮与底部滑条）。
+- **120Hz 丝滑度与零卡顿优化**：
+  - 主动向系统窗口申请当前物理分辨率下最高刷新率模式（`preferredDisplayModeId` + `preferredRefreshRate`），抵御 ColorOS LTPO 桌面降频至 60Hz；
+  - 消除列表滚动热路径 GC 抖动：内存缓存文件夹 `JSONArray`、`allAppsByKey` $O(1)$ 哈希查找、预缓存粗体 `Typeface` 与屏幕宽度；
+  - 全链路补齐 `.withLayer()` 硬件合成层与 ColorOS 17 阻尼曲线 `PathInterpolator(0.22f, 1f, 0.36f, 1f)`。
+
+## v3.1.0 特性（基于 v2.9.0 精简基线 · ColorOS 17 后台控制深度适配与底部快启）
+- **ColorOS 17 底部流体滑条快启 ([`BottomQuickDockBar`](src/com/niagara/local/BottomQuickDockBar.java) + [`RecentAppsTracker`](src/com/niagara/local/RecentAppsTracker.java))**：位于系统导航栏正上方防手势冲突，左右轻滑实时展开流体预览浮岛，0 延迟秒启「最后关闭 / 刚离开的应用」并支持继续横拖切换最近队列；可选开启「使用情况访问权限」在前台按需同步跨应用真实切换顺序（零后台轮询）。
 - **ColorOS 17（Android 17）后台控制与墓碑冻结深度适配 ([`ColorOsBackgroundPolicy`](src/com/niagara/local/ColorOsBackgroundPolicy.java))**：
   - 默认切入「ColorOS 17 智能记忆模式」（不默认挂冗余前台服务，保留手动「强力前台守护（可选）」开关并在 `onCreate` 立即 `startForeground` + `START_NOT_STICKY` 加固防崩溃）；
   - 无障碍服务静态+运行时双重零事件唤醒（`eventTypes=0`），彻底杜绝跨应用切换高频破冻与掉无障碍；

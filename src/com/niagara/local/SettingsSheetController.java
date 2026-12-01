@@ -93,8 +93,6 @@ final class SettingsSheetController {
         void showSearchEnginePicker();
         void onCoinLeftChanged(boolean left);
         void showCoinActionPicker();
-        String getCurrentRecentsStyleName();
-        void showRecentsStylePicker();
         void onBottomDockEnabledChanged(boolean on);
         String getCurrentBottomDockTapName();
         void showBottomDockTapPicker();
@@ -162,7 +160,7 @@ final class SettingsSheetController {
 
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        String verName = "3.1.0";
+        String verName = "3.1.1";
         try {
             String vn = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             if (vn != null && !vn.isEmpty()) verName = vn;
@@ -539,18 +537,11 @@ final class SettingsSheetController {
                 prefs.getBoolean("double_tap_lock", true), host::onDoubleTapLockChanged);
 
         addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_LAYERS, "后台多任务显示样式", "切换 ColorOS 17 折叠堆叠卡片或系统原生多任务",
-                host.getCurrentRecentsStyleName(), () -> {
-            dlg.dismiss();
-            host.showRecentsStylePicker();
-        });
-
-        addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "底部滑动快速启动条", "左右滑动快速启动最后关闭/最近应用，上滑呼出堆叠后台",
+        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "底部滑动快速启动条", "上滑直呼系统原生后台，左右滑快启最近应用",
                 prefs.getBoolean("bottom_quick_dock_v310", true), host::onBottomDockEnabledChanged);
 
         addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SPARK, "底部滑条轻点动作", "切换打开折叠堆叠后台或直接启动最后关闭应用",
+        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SPARK, "底部滑条轻点动作", "切换打开系统原生后台或直接启动上一个应用",
                 host.getCurrentBottomDockTapName(), () -> {
             dlg.dismiss();
             host.showBottomDockTapPicker();
@@ -668,7 +659,7 @@ final class SettingsSheetController {
         final LinearLayout row = makeBaseRow(ctx, dp);
         row.addView(makeIconWrap(ctx, theme, dp, VectorGlyphView.IC_BELL));
         row.addView(makeTitleCol(ctx, tf, host, theme, dp,
-                "通知使用权（兼系统级保活）", "驱动通知胶囊、堆叠卡片消息预览与系统持久绑定"),
+                "通知使用权（兼系统级保活）", "驱动通知胶囊、音乐控制与系统持久绑定"),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView badge = makeText(ctx, tf, host.sp(11.6f), theme.accent, true, "");
