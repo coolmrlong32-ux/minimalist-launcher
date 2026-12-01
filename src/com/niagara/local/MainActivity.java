@@ -258,7 +258,6 @@ public class MainActivity extends Activity {
     private static final String K_ONE_HAND_GRAVITY = "one_hand_gravity_v1";
     private static final String K_COIN_TAP_ACTION = "coin_tap_action_v1";
     private static final String K_SEARCH_ENGINE = "search_engine_v1";
-    private static final String K_RECENTS_STYLE = "recents_style_v310";
     private static final String K_BOTTOM_QUICK_DOCK = "bottom_quick_dock_v310";
     private static final String K_BOTTOM_DOCK_TAP = "bottom_dock_tap_v310";
 
@@ -286,13 +285,9 @@ public class MainActivity extends Activity {
             "唤醒小布语音助手",
             "隐藏悬浮按钮"
     };
-    private static final String[] RECENTS_STYLE_NAMES = {
-            "ColorOS 17 折叠堆叠卡片",
-            "系统原生多任务"
-    };
     private static final String[] BOTTOM_DOCK_TAP_NAMES = {
-            "打开折叠堆叠后台",
-            "直接启动最后关闭应用"
+            "打开系统原生后台",
+            "直接启动上一个应用"
     };
     private static final String[] SEARCH_ENGINE_NAMES = {
             "必应 (Bing)",
@@ -314,6 +309,7 @@ public class MainActivity extends Activity {
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final List<AppEntry> allApps = new ArrayList<>();
+    private final Map<String, AppEntry> allAppsByKey = new HashMap<>();
     private final List<ShortcutSearchEntry> cachedShortcuts = new ArrayList<>();
     private final List<StreamRow> streamRows = new ArrayList<>();
     private final Map<Character, Integer> letterRowIndex = new HashMap<>();
@@ -330,9 +326,11 @@ public class MainActivity extends Activity {
     private WidgetHostHelper widgetHelper;
     private PopupCardController popupController;
     private float dpUnit;
+    private int cachedScreenW = 0;
     private float textScale = 1.0f;
     private AuroraTheme theme;
     private Typeface typeface;
+    private Typeface boldTypeface;
 
     // 视图组件
     private FrameLayout workspaceRoot;
@@ -348,7 +346,6 @@ public class MainActivity extends Activity {
     private NiagaraWaveView rightWaveBar, leftGhostWaveBar;
     private NiagaraCoinButton coinButton;
     private BottomQuickDockBar bottomQuickDockBar;
-    private StackedRecentsOverlay stackedRecentsOverlay;
 
     private int currentTopInsetPx = 0;
     private int currentNavBottomPx = 0;
@@ -356,6 +353,7 @@ public class MainActivity extends Activity {
     private float currentImeLiftPx = 0f;
     private boolean imeAnimating = false;
     private final Map<String, Drawable> folderIconCache = new HashMap<>();
+    private JSONArray cachedFoldersArray = null;
     private Map<String, String> customIconsCache = null;
     private Map<String, List<String>> appPopupsCache = null;
     private List<String> lastSurfacedKeys = Collections.emptyList();
@@ -483,6 +481,7 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        cachedScreenW = getResources().getDisplayMetrics().widthPixels;
         int newNight = newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK;
         boolean nightChanged = (newNight != savedUiNightMode);
         boolean scaleChanged = Math.abs(newConfig.fontScale - savedFontScale) > 0.001f
@@ -592,6 +591,7 @@ public class MainActivity extends Activity {
         super.onResume();
         isResumed = true;
         lastResumeUptime = SystemClock.uptimeMillis();
+        requestHighestRefreshRate();
 
         AuroraTheme latestTheme = AuroraTheme.resolve(this, prefs.getInt(K_THEME_IDX, AuroraTheme.IDX_DEFAULT));
         if (latestTheme.isLight != lastResolvedLightState) {
@@ -624,9 +624,6 @@ public class MainActivity extends Activity {
         super.onTrimMemory(level);
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
             folderIconCache.clear();
-            if (stackedRecentsOverlay != null && !stackedRecentsOverlay.isShowing()) {
-                stackedRecentsOverlay.clearTintCache();
-            }
             if (!isResumed && niagaraHeaderView != null) {
                 niagaraHeaderView.clearTransientMediaArt();
             }
@@ -643,9 +640,6 @@ public class MainActivity extends Activity {
     public void onLowMemory() {
         super.onLowMemory();
         folderIconCache.clear();
-        if (stackedRecentsOverlay != null && !stackedRecentsOverlay.isShowing()) {
-            stackedRecentsOverlay.clearTintCache();
-        }
         trimNonHomeCaches();
     }
 
@@ -690,7 +684,6 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (inAllAppsMode || searchActive
-                || (stackedRecentsOverlay != null && stackedRecentsOverlay.isShowing())
                 || (popupController != null && popupController.isShowing())
                 || (currentSheetDialog != null && currentSheetDialog.isShowing())) {
             returnToHomeFavorites();
@@ -702,6 +695,36 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 主动向系统窗口申请当前分辨率下的最高刷新率模式（抵御 ColorOS LTPO 桌面降频至 60Hz） */
+    private void requestHighestRefreshRate() {
+        try {
+            Window w = getWindow();
+            if (w == null) return;
+            android.view.Display display = Build.VERSION.SDK_INT >= 30
+                    ? getDisplay()
+                    : getWindowManager().getDefaultDisplay();
+            if (display == null) return;
+            android.view.Display.Mode cur = display.getMode();
+            android.view.Display.Mode[] modes = display.getSupportedModes();
+            if (cur == null || modes == null || modes.length == 0) return;
+            android.view.Display.Mode best = cur;
+            for (android.view.Display.Mode m : modes) {
+                if (m.getPhysicalWidth() == cur.getPhysicalWidth()
+                        && m.getPhysicalHeight() == cur.getPhysicalHeight()
+                        && m.getRefreshRate() > best.getRefreshRate() + 0.5f) {
+                    best = m;
+                }
+            }
+            WindowManager.LayoutParams lp = w.getAttributes();
+            if (lp != null && (lp.preferredDisplayModeId != best.getModeId()
+                    || Math.abs(lp.preferredRefreshRate - best.getRefreshRate()) > 0.5f)) {
+                lp.preferredDisplayModeId = best.getModeId();
+                lp.preferredRefreshRate = best.getRefreshRate();
+                w.setAttributes(lp);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private void applyThemeAndWindowFlags() {
         int themeIdx = prefs.getInt(K_THEME_IDX, AuroraTheme.IDX_DEFAULT);
         theme = AuroraTheme.resolve(this, themeIdx);
@@ -709,9 +732,11 @@ public class MainActivity extends Activity {
         savedFontScale = getResources().getConfiguration().fontScale;
         savedDensityDpi = getResources().getConfiguration().densityDpi;
         savedUiNightMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        cachedScreenW = getResources().getDisplayMetrics().widthPixels;
 
         int fontIdx = Math.max(0, Math.min(FONT_FAMILIES.length - 1, prefs.getInt(K_FONT_IDX, 1)));
         typeface = Typeface.create(FONT_FAMILIES[fontIdx], Typeface.NORMAL);
+        boldTypeface = Typeface.create(typeface, Typeface.BOLD);
         textScale = prefs.getFloat(K_TEXT_SCALE, 1.0f);
 
         int sysFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -728,6 +753,7 @@ public class MainActivity extends Activity {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
             getWindow().setBackgroundDrawable(new ColorDrawable(theme.baseBg));
         }
+        requestHighestRefreshRate();
         cachedFavCardNormal = theme.favRowSurface(dpUnit, false);
         cachedFavCardNotif = theme.favRowSurface(dpUnit, true);
     }
@@ -739,7 +765,7 @@ public class MainActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText(s);
         tv.setTextColor(color);
-        tv.setTypeface(bold ? Typeface.create(typeface, Typeface.BOLD) : typeface);
+        tv.setTypeface(bold ? boldTypeface : typeface);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(spSize));
         return tv;
     }
@@ -755,9 +781,11 @@ public class MainActivity extends Activity {
         root.addView(backdropView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 2. 主纵向一体流容器（Unified Stream）
+        // 2. 主纵向一体流容器（Unified Stream：顶部状态栏下方裁切，左右不裁切以承接波浪微推）
         final LinearLayout mainColumn = new LinearLayout(this);
         mainColumn.setOrientation(LinearLayout.VERTICAL);
+        mainColumn.setClipChildren(false);
+        mainColumn.setClipToPadding(true);
         workspaceMainColumn = mainColumn;
 
         // 2.1 原生 Niagara 顶部一览 HeaderView（时钟 + 日期农历天气 + 按需电量 + 矢量日程/便签 + 极简媒体条 + 原生小组件）
@@ -805,6 +833,8 @@ public class MainActivity extends Activity {
         streamListView.setSelector(android.R.color.transparent);
         streamListView.setClipToPadding(false);
         streamListView.setClipChildren(false);
+        streamListView.setVerticalFadingEdgeEnabled(true);
+        streamListView.setFadingEdgeLength(dp(18));
         streamListView.setScrollingCacheEnabled(false);
         streamListView.setAnimationCacheEnabled(false);
         streamListView.addHeaderView(headerHolder, null, false);
@@ -967,7 +997,7 @@ public class MainActivity extends Activity {
         root.addView(coinButton, coinLp);
         coinButton.bringToFront();
 
-        // 5. ColorOS 17 底部流体滑条（左右滑秒启最后关闭/最近应用，上滑拉起折叠堆叠后台）
+        // 5. ColorOS 17 底部流体滑条（上滑直呼系统原生后台，左右滑秒启最近/最后关闭应用）
         bottomQuickDockBar = new BottomQuickDockBar(this);
         bottomQuickDockBar.bindTheme(theme, typeface);
         bottomQuickDockBar.setUserEnabled(prefs.getBoolean(K_BOTTOM_QUICK_DOCK, true));
@@ -985,8 +1015,8 @@ public class MainActivity extends Activity {
             }
 
             @Override
-            public void onOpenStackedRecents() {
-                openStackedRecentsOverlay();
+            public void onOpenSystemRecents() {
+                openSystemRecentsOverview();
             }
 
             @Override
@@ -998,47 +1028,11 @@ public class MainActivity extends Activity {
                         return;
                     }
                 }
-                openStackedRecentsOverlay();
+                openSystemRecentsOverview();
             }
         });
         root.addView(bottomQuickDockBar, new FrameLayout.LayoutParams(
                 dp(248), dp(96), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-
-        // 6. ColorOS 17 风格折叠/堆叠式后台应用视图（顶层全屏浮层，平时 GONE 零绘制开销）
-        stackedRecentsOverlay = new StackedRecentsOverlay(this, new StackedRecentsOverlay.Host() {
-            @Override public AuroraTheme getThemeObj() { return theme; }
-            @Override public Typeface getTypeface() { return typeface; }
-            @Override public float getDp() { return dpUnit; }
-            @Override public float sp(float size) { return MainActivity.this.sp(size); }
-            @Override public Drawable resolveIcon(AppEntry app) { return getShapedIcon(app); }
-            @Override public List<ShortcutInfo> resolveShortcuts(AppEntry app) { return queryAppShortcuts(app); }
-            @Override public void onLaunchApp(AppEntry app, View sourceView) { launchApp(app, sourceView); }
-            @Override public void onLaunchShortcut(ShortcutInfo sc, AppEntry app) { startPopupShortcut(sc, app); }
-            @Override public void onCardDismissed(RecentAppsTracker.TaskRecord record) {
-                RecentAppsTracker.dismissCard(prefs, record.idKey, System.currentTimeMillis());
-            }
-            @Override public boolean onToggleLock(RecentAppsTracker.TaskRecord record) {
-                return RecentAppsTracker.toggleLock(prefs, record.idKey);
-            }
-            @Override public int onClearUnlocked(List<RecentAppsTracker.TaskRecord> active) {
-                return RecentAppsTracker.clearUnlocked(prefs, active, System.currentTimeMillis());
-            }
-            @Override public void onOpenSystemRecents() { openSystemRecentsOverview(); }
-            @Override public void onOpenUsageAccessSettings() {
-                Intent direct = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS,
-                        Uri.parse("package:" + getPackageName()));
-                if (!startIntentSilently(direct)) {
-                    startIntentSafely(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
-                }
-            }
-            @Override public void onOverlayVisibilityChanged(boolean visible) {
-                if (bottomQuickDockBar != null) {
-                    bottomQuickDockBar.applySearchTransition(visible ? 1f : searchTransitionProgress);
-                }
-            }
-        });
-        root.addView(stackedRecentsOverlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // API 30+ 120Hz 紧贴软键盘逐帧联动（WindowInsetsAnimation.Callback）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -1105,7 +1099,8 @@ public class MainActivity extends Activity {
                 currentImeLiftPx = Math.max(0f, currentImeBottomPx - currentNavBottomPx);
             }
 
-            mainColumn.setPadding(dp(22), 0, dp(34), 0);
+            // 仅在顶部留出状态栏安全区并由 mainColumn 裁切，左右保持全屏宽度避免波浪左推时裁切图标
+            mainColumn.setPadding(0, topInset + dp(4), 0, 0);
             applySearchBarInsets();
             applyOneHandedListPadding();
 
@@ -1127,12 +1122,8 @@ public class MainActivity extends Activity {
                 bottomQuickDockBar.setLayoutParams(dockLp);
                 bottomQuickDockBar.bringToFront();
             }
-            if (stackedRecentsOverlay != null) {
-                stackedRecentsOverlay.updateInsets(topInset, navBottom);
-            }
             coinButton.bringToFront();
             if (searchBarCard != null) searchBarCard.bringToFront();
-            if (stackedRecentsOverlay != null) stackedRecentsOverlay.bringToFront();
             return insets;
         });
 
@@ -1208,11 +1199,10 @@ public class MainActivity extends Activity {
         hideSoftKeyboard();
     }
 
-    // ---------- 边缘波浪导轨 ↔ 主列表物理联动（安全区内微推 + 图标视差，零左边界裁切） ----------
+    // ---------- 边缘波浪导轨 ↔ 主列表物理联动（左锚点缩放 + 安全区内微推，零左边界裁切） ----------
     private static final float WAVE_LIST_SIGMA_DP = 72f;
-    private static final float WAVE_LIST_PUSH_DP = 12f;
-    private static final float WAVE_LIST_ICON_PARALLAX_DP = 4f;
-    private static final float WAVE_LIST_SCALE_GAIN = 0.03f;
+    private static final float WAVE_LIST_PUSH_DP = 8f;
+    private static final float WAVE_LIST_SCALE_GAIN = 0.025f;
     private static final long WAVE_REBOUND_MS = 180L;
 
     private boolean waveCouplingActive = false;
@@ -1270,14 +1260,12 @@ public class MainActivity extends Activity {
 
     private void applyItemWaveDisplacement(View itemView, float factor) {
         float f = Math.max(0f, Math.min(1f, factor));
+        itemView.setPivotX(0f);
+        itemView.setPivotY(itemView.getHeight() * 0.5f);
         itemView.setTranslationX(waveCouplingDir * dpUnit * WAVE_LIST_PUSH_DP * f);
         float scale = 1.0f + WAVE_LIST_SCALE_GAIN * f;
         itemView.setScaleX(scale);
         itemView.setScaleY(scale);
-        View icon = findRowIconView(itemView);
-        if (icon != null) {
-            icon.setTranslationX(waveCouplingDir * dpUnit * WAVE_LIST_ICON_PARALLAX_DP * f);
-        }
     }
 
     private View findRowIconView(View itemView) {
@@ -1295,8 +1283,6 @@ public class MainActivity extends Activity {
         if (itemView.getTranslationX() != 0f) itemView.setTranslationX(0f);
         if (itemView.getScaleX() != 1f) itemView.setScaleX(1f);
         if (itemView.getScaleY() != 1f) itemView.setScaleY(1f);
-        View icon = findRowIconView(itemView);
-        if (icon != null && icon.getTranslationX() != 0f) icon.setTranslationX(0f);
     }
 
     private void cancelWaveRebound() {
@@ -1317,19 +1303,17 @@ public class MainActivity extends Activity {
         for (int i = 0; i < count; i++) {
             View child = streamListView.getChildAt(i);
             if (child == null || child == headerHolder) continue;
-            View icon = findRowIconView(child);
             float tx = child.getTranslationX();
             float sc = child.getScaleX();
-            float itx = icon != null ? icon.getTranslationX() : 0f;
-            if (tx == 0f && sc == 1f && itx == 0f) continue;
+            if (tx == 0f && sc == 1f) continue;
             views.add(child);
-            from.add(new float[]{tx, sc, itx});
+            from.add(new float[]{tx, sc});
         }
         if (views.isEmpty()) return;
 
         final ValueAnimator anim = ValueAnimator.ofFloat(1f, 0f);
         anim.setDuration(WAVE_REBOUND_MS);
-        anim.setInterpolator(new PathInterpolator(0.25f, 1.0f, 0.5f, 1.0f));
+        anim.setInterpolator(new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f));
         anim.addUpdateListener(va -> {
             float v = (float) va.getAnimatedValue();
             for (int i = 0; i < views.size(); i++) {
@@ -1339,8 +1323,6 @@ public class MainActivity extends Activity {
                 float s = 1f + (f[1] - 1f) * v;
                 child.setScaleX(s);
                 child.setScaleY(s);
-                View icon = findRowIconView(child);
-                if (icon != null) icon.setTranslationX(f[2] * v);
             }
         });
         anim.addListener(new AnimatorListenerAdapter() {
@@ -1402,27 +1384,30 @@ public class MainActivity extends Activity {
     private void animateStreamListTransition() {
         if (streamListView == null) return;
         streamListView.animate().cancel();
-        streamListView.setAlpha(0.60f);
-        streamListView.setTranslationY(dp(10));
+        streamListView.setAlpha(0.62f);
+        streamListView.setTranslationY(dp(9));
         streamListView.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .setDuration(165L)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                .setDuration(175L)
+                .setInterpolator(new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f))
+                .withLayer()
                 .start();
     }
 
     private void applyOneHandedListPadding() {
         if (streamListView == null) return;
-        int left = streamListView.getPaddingLeft();
-        int right = streamListView.getPaddingRight();
-        int topInset = currentTopInsetPx;
+        int left = dp(22);
+        int right = dp(34);
         int navBot = currentNavBottomPx;
 
         if (searchActive) {
-            int searchTopPad = topInset + dp(12);
+            int searchTopPad = dp(8);
             int searchBotPad = Math.max(navBot, currentImeBottomPx) + dp(82);
-            if (streamListView.getPaddingTop() != searchTopPad || streamListView.getPaddingBottom() != searchBotPad) {
+            if (streamListView.getPaddingLeft() != left
+                    || streamListView.getPaddingRight() != right
+                    || streamListView.getPaddingTop() != searchTopPad
+                    || streamListView.getPaddingBottom() != searchBotPad) {
                 streamListView.setPadding(left, searchTopPad, right, searchBotPad);
             }
             return;
@@ -1430,16 +1415,22 @@ public class MainActivity extends Activity {
 
         int botPad = navBot + dp(82);
         if (inAllAppsMode) {
-            int topP = topInset + dp(10);
-            if (streamListView.getPaddingTop() != topP || streamListView.getPaddingBottom() != botPad) {
+            int topP = dp(6);
+            if (streamListView.getPaddingLeft() != left
+                    || streamListView.getPaddingRight() != right
+                    || streamListView.getPaddingTop() != topP
+                    || streamListView.getPaddingBottom() != botPad) {
                 streamListView.setPadding(left, topP, right, botPad);
             }
             return;
         }
 
         // 首页一体流模式：顶部时钟自然贴合状态栏下方，剩余留白由 NiagaraHeaderView 底部呼吸垫片动态控制
-        int homeTopPad = topInset + dp(20);
-        if (streamListView.getPaddingTop() != homeTopPad || streamListView.getPaddingBottom() != botPad) {
+        int homeTopPad = dp(16);
+        if (streamListView.getPaddingLeft() != left
+                || streamListView.getPaddingRight() != right
+                || streamListView.getPaddingTop() != homeTopPad
+                || streamListView.getPaddingBottom() != botPad) {
             streamListView.setPadding(left, homeTopPad, right, botPad);
         }
         if (niagaraHeaderView == null) return;
@@ -1797,14 +1788,12 @@ public class MainActivity extends Activity {
     }
 
     private void quickLaunchRecentsOverview() {
-        if (prefs.getInt(K_RECENTS_STYLE, 0) == 0 && stackedRecentsOverlay != null) {
-            openStackedRecentsOverlay();
-            return;
-        }
         openSystemRecentsOverview();
     }
 
     private void openSystemRecentsOverview() {
+        if (popupController != null) popupController.dismiss(false);
+        if (searchActive) closeInstantSearch();
         boolean ok = GestureLockService.openRecentsOverview();
         if (!ok) {
             Toast.makeText(this, "提示：开启无障碍服务即可一键呼出系统多任务后台", Toast.LENGTH_SHORT).show();
@@ -1864,18 +1853,6 @@ public class MainActivity extends Activity {
                 System.currentTimeMillis());
     }
 
-    private List<StackedRecentsOverlay.CardEntry> buildStackedCardEntries() {
-        RecentAppsTracker.Snapshot snap = buildRecentSnapshot();
-        List<StackedRecentsOverlay.CardEntry> entries = new ArrayList<>();
-        for (RecentAppsTracker.TaskRecord tr : snap.activeStack) {
-            AppEntry app = findAppByKey(tr.idKey);
-            if (app != null) {
-                entries.add(new StackedRecentsOverlay.CardEntry(tr, app));
-            }
-        }
-        return entries;
-    }
-
     private List<BottomQuickDockBar.QuickItem> buildQuickLaunchItems() {
         RecentAppsTracker.Snapshot snap = buildRecentSnapshot();
         List<BottomQuickDockBar.QuickItem> out = new ArrayList<>();
@@ -1888,22 +1865,7 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    private void openStackedRecentsOverlay() {
-        if (stackedRecentsOverlay == null) {
-            openSystemRecentsOverview();
-            return;
-        }
-        if (popupController != null) popupController.dismiss(false);
-        if (searchActive) closeInstantSearch();
-        stackedRecentsOverlay.show(buildStackedCardEntries());
-        // 后台异步补齐最新一次跨应用 UsageStats 快照（若有新增则仅在尚未交互前刷新）
-        refreshUsageRecentsAsync(null);
-    }
-
     private void returnToHomeFavorites() {
-        if (stackedRecentsOverlay != null && stackedRecentsOverlay.isShowing()) {
-            stackedRecentsOverlay.dismiss(false);
-        }
         if (popupController != null) popupController.dismiss(false);
         if (currentSheetDialog != null && currentSheetDialog.isShowing()) currentSheetDialog.dismiss();
         cooldownWaveBars();
@@ -2242,7 +2204,55 @@ public class MainActivity extends Activity {
         return new PopupCardController(new PopupCardController.Host() {
             @Override public Activity getActivity() { return MainActivity.this; }
             @Override public FrameLayout getWorkspaceRoot() { return workspaceRoot; }
-            @Override public View[] getBlurTargets() { return new View[]{workspaceMainColumn, backdropView}; }
+            @Override public View[] getBlurTargets() {
+                return new View[]{workspaceMainColumn, backdropView, rightWaveBar, leftGhostWaveBar};
+            }
+            @Override public void onPopupVisibilityChanged(boolean showing) {
+                if (showing) {
+                    if (coinButton != null && coinButton.getVisibility() == View.VISIBLE) {
+                        coinButton.animate().cancel();
+                        coinButton.setClickable(false);
+                        coinButton.animate().alpha(0f).scaleX(0.88f).scaleY(0.88f)
+                                .setDuration(110L).withLayer()
+                                .withEndAction(() -> coinButton.setVisibility(View.INVISIBLE))
+                                .start();
+                    }
+                    if (bottomQuickDockBar != null && bottomQuickDockBar.getVisibility() == View.VISIBLE) {
+                        bottomQuickDockBar.animate().cancel();
+                        bottomQuickDockBar.setClickable(false);
+                        bottomQuickDockBar.animate().alpha(0f)
+                                .setDuration(100L).withLayer()
+                                .withEndAction(() -> bottomQuickDockBar.setVisibility(View.INVISIBLE))
+                                .start();
+                    }
+                } else {
+                    if (coinButton != null) {
+                        coinButton.animate().cancel();
+                        coinButton.setClickable(true);
+                        coinButton.applySearchTransition(searchTransitionProgress);
+                        if (coinButton.getVisibility() == View.VISIBLE) {
+                            float targetAlpha = coinButton.getAlpha();
+                            float targetScale = coinButton.getScaleX();
+                            coinButton.setAlpha(0f);
+                            coinButton.setScaleX(targetScale * 0.9f);
+                            coinButton.setScaleY(targetScale * 0.9f);
+                            coinButton.animate().alpha(targetAlpha).scaleX(targetScale).scaleY(targetScale)
+                                    .setDuration(150L).withLayer().start();
+                        }
+                    }
+                    if (bottomQuickDockBar != null) {
+                        bottomQuickDockBar.animate().cancel();
+                        bottomQuickDockBar.setClickable(true);
+                        bottomQuickDockBar.applySearchTransition(searchTransitionProgress);
+                        if (bottomQuickDockBar.getVisibility() == View.VISIBLE) {
+                            float targetAlpha = bottomQuickDockBar.getAlpha();
+                            bottomQuickDockBar.setAlpha(0f);
+                            bottomQuickDockBar.animate().alpha(targetAlpha)
+                                    .setDuration(140L).withLayer().start();
+                        }
+                    }
+                }
+            }
             @Override public AuroraTheme getThemeObj() { return theme; }
             @Override public Typeface getTypeface() { return typeface; }
             @Override public float getDp() { return dpUnit; }
@@ -2333,8 +2343,7 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if ((stackedRecentsOverlay != null && stackedRecentsOverlay.isShowing())
-                || (popupController != null && popupController.isShowing())) {
+        if (popupController != null && popupController.isShowing()) {
             return super.dispatchTouchEvent(ev);
         }
         int action = ev.getActionMasked();
@@ -3018,6 +3027,7 @@ public class MainActivity extends Activity {
                 isLoadingApps = false;
                 allApps.clear();
                 allApps.addAll(loaded);
+                rebuildAllAppsIndex();
                 cachedShortcuts.clear();
                 cachedShortcuts.addAll(shortcutEntries);
                 availableLetters.clear();
@@ -3450,7 +3460,7 @@ public class MainActivity extends Activity {
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
             StreamRow row = streamRows.get(position);
-            if (convertView != null && !waveCouplingActive && waveReboundAnim == null) {
+            if (convertView != null && !waveCouplingActive) {
                 resetItemWaveTransform(convertView);
             }
 
@@ -3498,7 +3508,7 @@ public class MainActivity extends Activity {
                 }
                 tv.setText("= " + row.text + "   · 点击复制");
                 tv.setTextColor(theme.accent);
-                tv.setTypeface(Typeface.create(typeface, Typeface.BOLD));
+                tv.setTypeface(boldTypeface);
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(17));
                 return pill;
             }
@@ -3529,7 +3539,7 @@ public class MainActivity extends Activity {
                 }
                 tv.setText("使用 " + getCurrentSearchEngineName() + " 搜索「" + row.text + "」");
                 tv.setTextColor(theme.textPrimary);
-                tv.setTypeface(Typeface.create(typeface, Typeface.BOLD));
+                tv.setTypeface(boldTypeface);
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(13.8f));
                 final String qText = row.text;
                 pill.setOnClickListener(v -> openWebSearch(qText));
@@ -3600,6 +3610,8 @@ public class MainActivity extends Activity {
                     rowView.setTag("folder_row");
                     rowView.setOrientation(LinearLayout.HORIZONTAL);
                     rowView.setGravity(Gravity.CENTER_VERTICAL);
+                    rowView.setClipChildren(false);
+                    rowView.setClipToPadding(false);
 
                     iv = new ImageView(MainActivity.this);
                     LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(40), dp(40));
@@ -3723,7 +3735,7 @@ public class MainActivity extends Activity {
                 tv.setTextColor(theme.textPrimary);
                 boolean isHighlighted = highlightedGroup != 0 && row.text != null && row.text.length() == 1 && row.text.charAt(0) == highlightedGroup;
                 tv.setAlpha(highlightedGroup == 0 ? 0.65f : (isHighlighted ? 1.0f : 0.25f));
-                tv.setTypeface(Typeface.create(typeface, Typeface.BOLD));
+                tv.setTypeface(boldTypeface);
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(13.0f));
                 tv.setPadding(dp(4), dp(14 * getRowSpacingMultiplier()), 0, dp(4));
                 return tv;
@@ -3749,11 +3761,15 @@ public class MainActivity extends Activity {
             } else {
                 outerWrap = new LinearLayout(MainActivity.this);
                 outerWrap.setOrientation(LinearLayout.VERTICAL);
+                outerWrap.setClipChildren(false);
+                outerWrap.setClipToPadding(false);
                 outerWrap.setTag("app_row_v2");
 
                 cardRow = new LinearLayout(MainActivity.this);
                 cardRow.setOrientation(LinearLayout.HORIZONTAL);
                 cardRow.setGravity(Gravity.CENTER_VERTICAL);
+                cardRow.setClipChildren(false);
+                cardRow.setClipToPadding(false);
 
                 iconView = new ImageView(MainActivity.this);
                 LinearLayout textCol = new LinearLayout(MainActivity.this);
@@ -3797,8 +3813,8 @@ public class MainActivity extends Activity {
                     }
                     Object tag = v.getTag();
                     if (!(tag instanceof AppEntry)) return;
-                    v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(55)
-                            .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(90).start())
+                    v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(55).withLayer()
+                            .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(90).withLayer().start())
                             .start();
                     launchApp((AppEntry) tag, v);
                 });
@@ -3842,7 +3858,7 @@ public class MainActivity extends Activity {
             titleView.setTextColor(theme.textPrimary);
             titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(isFav ? 15.5f : 14.5f));
             titleView.setLetterSpacing(0.01f);
-            titleView.setTypeface(isGroupActive ? Typeface.create(typeface, Typeface.BOLD) : typeface);
+            titleView.setTypeface(isGroupActive ? boldTypeface : typeface);
             titleView.setShadowLayer(
                     theme.isLight ? dp(1.0f) : dp(2.2f),
                     0f,
@@ -3854,7 +3870,7 @@ public class MainActivity extends Activity {
             boolean useFavCards = isFav && prefs.getBoolean(K_FAV_CARDS, false);
             boolean hasUnread = !pkg.isEmpty() && NotificationHubService.activePackages.contains(pkg);
             boolean hasPopupChildren = isFav && hasAppPopupChildren(app.idKey);
-            int screenW = getResources().getDisplayMetrics().widthPixels;
+            int screenW = cachedScreenW > 0 ? cachedScreenW : getResources().getDisplayMetrics().widthPixels;
             int reservedW = dp(38 + 24 + (showIcons ? (iconBaseDp * Math.min(textScale, 1.15f) + 14) : 0)
                     + (useFavCards ? 28 : 12) + (hasUnread ? 15 : 0) + (hasPopupChildren ? 16 : 0));
             int availTextW = Math.max(dp(210), screenW - reservedW);
@@ -4774,13 +4790,6 @@ public class MainActivity extends Activity {
                     coinButton.setLayoutParams(lp);
                 }
             }
-            @Override public String getCurrentRecentsStyleName() {
-                int idx = Math.max(0, Math.min(RECENTS_STYLE_NAMES.length - 1, prefs.getInt(K_RECENTS_STYLE, 0)));
-                return idx == 0 ? "折叠堆叠" : "系统原生";
-            }
-            @Override public void showRecentsStylePicker() {
-                showRecentsStylePickerDialog();
-            }
             @Override public void onBottomDockEnabledChanged(boolean on) {
                 prefs.edit().putBoolean(K_BOTTOM_QUICK_DOCK, on).apply();
                 if (bottomQuickDockBar != null) {
@@ -4789,7 +4798,7 @@ public class MainActivity extends Activity {
             }
             @Override public String getCurrentBottomDockTapName() {
                 int idx = Math.max(0, Math.min(BOTTOM_DOCK_TAP_NAMES.length - 1, prefs.getInt(K_BOTTOM_DOCK_TAP, 0)));
-                return idx == 0 ? "堆叠后台" : "启最后关闭";
+                return idx == 0 ? "系统后台" : "启上个应用";
             }
             @Override public void showBottomDockTapPicker() {
                 showBottomDockTapPickerDialog();
@@ -5017,14 +5026,6 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showRecentsStylePickerDialog() {
-        int cur = Math.max(0, Math.min(RECENTS_STYLE_NAMES.length - 1, prefs.getInt(K_RECENTS_STYLE, 0)));
-        showSingleChoiceDialog("后台多任务显示样式", RECENTS_STYLE_NAMES, cur, idx -> {
-            prefs.edit().putInt(K_RECENTS_STYLE, idx).apply();
-            Toast.makeText(MainActivity.this, "已切换为：" + RECENTS_STYLE_NAMES[idx], Toast.LENGTH_SHORT).show();
-        });
-    }
-
     private void showBottomDockTapPickerDialog() {
         int cur = Math.max(0, Math.min(BOTTOM_DOCK_TAP_NAMES.length - 1, prefs.getInt(K_BOTTOM_DOCK_TAP, 0)));
         showSingleChoiceDialog("底部滑条轻点动作", BOTTOM_DOCK_TAP_NAMES, cur, idx -> {
@@ -5240,12 +5241,18 @@ public class MainActivity extends Activity {
 
     // ---------- 文件夹管理 ----------
     private JSONArray getFoldersArray() {
-        try { return new JSONArray(prefs.getString(K_FOLDERS, "[]")); }
-        catch (Throwable t) { return new JSONArray(); }
+        if (cachedFoldersArray != null) return cachedFoldersArray;
+        try {
+            cachedFoldersArray = new JSONArray(prefs.getString(K_FOLDERS, "[]"));
+        } catch (Throwable t) {
+            cachedFoldersArray = new JSONArray();
+        }
+        return cachedFoldersArray;
     }
 
     private void saveFoldersArray(JSONArray arr) {
-        prefs.edit().putString(K_FOLDERS, arr.toString()).apply();
+        cachedFoldersArray = arr != null ? arr : new JSONArray();
+        prefs.edit().putString(K_FOLDERS, cachedFoldersArray.toString()).apply();
         folderIconCache.clear();
         rebuildStreamRows();
     }
@@ -5824,6 +5831,7 @@ public class MainActivity extends Activity {
             sortAppList(cached);
             allApps.clear();
             allApps.addAll(cached);
+            rebuildAllAppsIndex();
             rebuildStreamRows();
         } catch (Throwable ignored) {}
     }
@@ -5902,6 +5910,7 @@ public class MainActivity extends Activity {
                     else ed.putString(k, node.getString("v"));
                 }
                 ed.apply();
+                cachedFoldersArray = null;
                 Toast.makeText(this, "配置已导入", Toast.LENGTH_SHORT).show();
                 recreate();
             }
@@ -5994,10 +6003,6 @@ public class MainActivity extends Activity {
     }
 
     private void handleBackAction() {
-        if (stackedRecentsOverlay != null && stackedRecentsOverlay.isShowing()) {
-            stackedRecentsOverlay.dismiss(true);
-            return;
-        }
         if (popupController != null && popupController.isShowing()) {
             popupController.dismiss(true);
             return;
@@ -6020,8 +6025,20 @@ public class MainActivity extends Activity {
         returnToHomeFavorites();
     }
 
+    private void rebuildAllAppsIndex() {
+        allAppsByKey.clear();
+        for (AppEntry a : allApps) {
+            if (a != null && a.idKey != null) {
+                allAppsByKey.put(a.idKey, a);
+            }
+        }
+    }
+
     private AppEntry findAppByKey(String idKey) {
-        for (AppEntry a : allApps) if (a.idKey.equals(idKey)) return a;
+        if (idKey == null || idKey.isEmpty()) return null;
+        AppEntry hit = allAppsByKey.get(idKey);
+        if (hit != null) return hit;
+        for (AppEntry a : allApps) if (idKey.equals(a.idKey)) return a;
         return null;
     }
 

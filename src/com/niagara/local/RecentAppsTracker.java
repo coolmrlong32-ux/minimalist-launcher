@@ -25,7 +25,7 @@ import java.util.Set;
  * - 彻底摒弃无障碍后台事件监听，采用「桌面启动栈 + 划掉关闭栈 + 前台按需 UsageStatsManager 单次查询」三路融合，
  *   实现后台零唤醒、零耗电、精准追踪跨应用切换后的真实最近顺序；
  * - 同步输出两份有序队列：
- *   1) activeStack：供折叠堆叠后台（StackedRecentsOverlay）展示的活跃卡片（过滤已划掉项，支持锁定防清理）；
+ *   1) activeStack：过滤已划掉项的活跃最近应用队列（支持锁定状态保留）；
  *   2) quickLaunchQueue：供底部流体滑条（BottomQuickDockBar）快速启动，第 0 位严格优先命中「最后关闭 / 刚离开」应用。
  */
 final class RecentAppsTracker {

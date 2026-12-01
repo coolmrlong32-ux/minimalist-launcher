@@ -12,8 +12,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
-import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -23,12 +22,12 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * ColorOS 17 风格底部流体快启胶囊条 (BottomQuickDockBar v3.1.0)：
- * - 固定于系统底部导航栏正上方，彻底避开系统手势边沿截获与右下角悬浮圆钮；
- * - 静默态仅为极简凝光胶囊横条，不打扰桌面留白；
- * - 左右滑动：流畅形变展开为毛玻璃预览浮岛，轻划松手 0 延迟秒启「最后关闭 / 刚离开的应用」，
- *   继续横拖按 54dp 步进依次预览最近队列并伴触觉刻度反馈，滑回中心松手安全取消；
- * - 向上轻滑：直接呼出 ColorOS 17 折叠堆叠后台（StackedRecentsOverlay）。
+ * ColorOS 17 风格底部流体快启胶囊条 (BottomQuickDockBar v3.1.1)：
+ * - 固定于系统手势导航条正上方，静默态收缩为极克制 44x3dp 低存在感微光条，彻底消除“双横条”视觉违和；
+ * - 向上轻滑（>= 28dp）：直接唤出 ColorOS 17 系统原生真堆叠后台（GLOBAL_ACTION_RECENTS）；
+ * - 左右滑动：流畅形变展开为毛玻璃预览浮岛，松手 0 延迟秒启「刚离开 / 最近关闭」应用，
+ *   继续横拖按 54dp 步进预览切换最近队列并伴触觉刻度，滑回中心松手安全取消；
+ * - 轻点默认直呼系统原生后台（可在设置切为直启上一个应用）。
  */
 final class BottomQuickDockBar extends FrameLayout {
 
@@ -47,13 +46,16 @@ final class BottomQuickDockBar extends FrameLayout {
     interface Callback {
         List<QuickItem> onPrepareQuickQueue();
         void onQuickLaunch(QuickItem item);
-        void onOpenStackedRecents();
+        void onOpenSystemRecents();
         void onTapPill();
     }
 
     private static final int MODE_NONE = 0;
     private static final int MODE_HORIZONTAL = 1;
     private static final int MODE_UP_TRIGGERED = 2;
+
+    private static final float REST_PILL_ALPHA = 0.28f;
+    private static final PathInterpolator FLUID_EASE = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
 
     private final float dp;
     private final int touchSlop;
@@ -64,7 +66,7 @@ final class BottomQuickDockBar extends FrameLayout {
     private boolean userEnabled = true;
     private float searchProgress = 0f;
 
-    // 底部极简胶囊条与触发热区
+    // 底部极简微光胶囊条与触发热区
     private final FrameLayout triggerStrip;
     private final View pillIndicator;
 
@@ -133,11 +135,12 @@ final class BottomQuickDockBar extends FrameLayout {
         piLp.bottomMargin = dp(34);
         addView(previewIsland, piLp);
 
-        // 2. 底部触发热区（仅占底端 32dp，其余上方区域透明穿透）
+        // 2. 底部触发热区（仅底端 32dp 响应手势，静默态为极轻盈 44x3dp 微胶囊，不与系统白条争抢视觉）
         triggerStrip = new FrameLayout(ctx);
         pillIndicator = new View(ctx);
-        LayoutParams indLp = new LayoutParams(dp(74), Math.max(dp(4), 4), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        indLp.bottomMargin = dp(10);
+        pillIndicator.setAlpha(REST_PILL_ALPHA);
+        LayoutParams indLp = new LayoutParams(dp(44), Math.max(dp(3), 3), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        indLp.bottomMargin = dp(9);
         triggerStrip.addView(pillIndicator, indLp);
 
         LayoutParams tsLp = new LayoutParams(dp(188), dp(32), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -150,11 +153,11 @@ final class BottomQuickDockBar extends FrameLayout {
         if (theme == null) return;
 
         GradientDrawable pillBg = new GradientDrawable();
-        pillBg.setCornerRadius(dp(4));
+        pillBg.setCornerRadius(dp(3));
         if (theme.isLight) {
-            pillBg.setColor(theme.useSystemWallpaper ? 0xB8141824 : 0x66141824);
+            pillBg.setColor(0xFF141824);
         } else {
-            pillBg.setColor(theme.useSystemWallpaper ? 0xCCFFFFFF : 0x80FFFFFF);
+            pillBg.setColor(0xFFFFFFFF);
         }
         pillIndicator.setBackground(pillBg);
 
@@ -165,10 +168,11 @@ final class BottomQuickDockBar extends FrameLayout {
         islandBg.setCornerRadius(dp(22));
         previewIsland.setBackground(islandBg);
 
+        Typeface bold = Typeface.create(tf, Typeface.BOLD);
         previewTag.setTextColor(theme.accent);
-        previewTag.setTypeface(Typeface.create(tf, Typeface.BOLD));
+        previewTag.setTypeface(bold);
         previewName.setTextColor(theme.textPrimary);
-        previewName.setTypeface(Typeface.create(tf, Typeface.BOLD));
+        previewName.setTypeface(bold);
     }
 
     void setCallback(Callback cb) {
@@ -224,7 +228,10 @@ final class BottomQuickDockBar extends FrameLayout {
             selectedIdx = -1;
             activeQueue = callback != null ? callback.onPrepareQuickQueue() : Collections.<QuickItem>emptyList();
             if (activeQueue == null) activeQueue = Collections.emptyList();
-            pillIndicator.animate().scaleX(1.18f).scaleY(1.25f).setDuration(110).start();
+            pillIndicator.animate().cancel();
+            pillIndicator.animate()
+                    .alpha(0.92f).scaleX(1.38f).scaleY(1.3f)
+                    .setDuration(110).setInterpolator(FLUID_EASE).start();
             return true;
         }
 
@@ -234,11 +241,11 @@ final class BottomQuickDockBar extends FrameLayout {
             float dy = ev.getRawY() - downY;
 
             if (dragMode == MODE_NONE) {
-                if (dy < -dp(32) && Math.abs(dy) > Math.abs(dx) * 1.15f) {
+                if (dy < -dp(28) && Math.abs(dy) > Math.abs(dx) * 1.15f) {
                     dragMode = MODE_UP_TRIGGERED;
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     restorePillVisual();
-                    if (callback != null) callback.onOpenStackedRecents();
+                    if (callback != null) callback.onOpenSystemRecents();
                     return true;
                 }
                 if (Math.abs(dx) > Math.max(touchSlop, dp(12)) && Math.abs(dx) >= Math.abs(dy) * 0.9f) {
@@ -289,13 +296,14 @@ final class BottomQuickDockBar extends FrameLayout {
         previewIsland.animate().cancel();
         previewIsland.setVisibility(VISIBLE);
         previewIsland.setAlpha(0f);
-        previewIsland.setScaleX(0.86f);
-        previewIsland.setScaleY(0.86f);
-        previewIsland.setTranslationY(dp(14));
+        previewIsland.setScaleX(0.88f);
+        previewIsland.setScaleY(0.88f);
+        previewIsland.setTranslationY(dp(12));
         previewIsland.animate()
                 .alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                .setDuration(170)
-                .setInterpolator(new OvershootInterpolator(1.2f))
+                .setDuration(155)
+                .setInterpolator(FLUID_EASE)
+                .withLayer()
                 .start();
     }
 
@@ -303,9 +311,10 @@ final class BottomQuickDockBar extends FrameLayout {
         if (previewIsland.getVisibility() != VISIBLE) return;
         previewIsland.animate().cancel();
         previewIsland.animate()
-                .alpha(0f).scaleX(0.88f).scaleY(0.88f).translationY(dp(10))
-                .setDuration(140)
-                .setInterpolator(new DecelerateInterpolator(2f))
+                .alpha(0f).scaleX(0.90f).scaleY(0.90f).translationY(dp(8))
+                .setDuration(130)
+                .setInterpolator(FLUID_EASE)
+                .withLayer()
                 .withEndAction(() -> previewIsland.setVisibility(GONE))
                 .start();
     }
@@ -318,7 +327,10 @@ final class BottomQuickDockBar extends FrameLayout {
     }
 
     private void restorePillVisual() {
-        pillIndicator.animate().scaleX(1f).scaleY(1f).translationX(0f).setDuration(150).start();
+        pillIndicator.animate().cancel();
+        pillIndicator.animate()
+                .alpha(REST_PILL_ALPHA).scaleX(1f).scaleY(1f).translationX(0f)
+                .setDuration(150).setInterpolator(FLUID_EASE).start();
     }
 
     private void updateHorizontalSelection(float dx) {
@@ -330,7 +342,7 @@ final class BottomQuickDockBar extends FrameLayout {
             selectedIdx = -1;
             previewIcon.setVisibility(GONE);
             previewTag.setText("底部快启");
-            previewName.setText("暂无最近关闭应用");
+            previewName.setText("暂无最近使用应用");
             previewDots.removeAllViews();
             return;
         }
@@ -366,7 +378,7 @@ final class BottomQuickDockBar extends FrameLayout {
             previewIcon.setVisibility(GONE);
         }
         String badge = item.record.badgeLabel;
-        if (TextUtils.isEmpty(badge)) badge = (idx == 0 ? "最后关闭" : "最近 #" + (idx + 1));
+        if (TextUtils.isEmpty(badge)) badge = (idx == 0 ? "刚离开" : "最近 #" + (idx + 1));
         previewTag.setText(badge + " · 松手即启");
         previewName.setText(item.app.label);
 
