@@ -5,7 +5,6 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -21,7 +20,6 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -57,10 +55,6 @@ final class AppPickerSheet {
 
     interface ReorderCallback {
         void onSave(List<String> reorderedKeys);
-    }
-
-    interface IconProvider {
-        Drawable getIcon(String key);
     }
 
     static Dialog showMultiSelect(final Host host,
@@ -305,7 +299,6 @@ final class AppPickerSheet {
         int maxH = Math.round(ctx.getResources().getDisplayMetrics().heightPixels * 0.82f);
         dlg.setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
         applySheetWindow(dlg, maxH);
-        animateSheetEntrance(root, dp);
         dlg.show();
         return dlg;
     }
@@ -315,16 +308,6 @@ final class AppPickerSheet {
                                 String subtitle,
                                 List<String> initialKeys,
                                 List<MainActivity.AppEntry> allApps,
-                                final ReorderCallback onSave) {
-        return showDragReorder(host, title, subtitle, initialKeys, allApps, null, onSave);
-    }
-
-    static Dialog showDragReorder(final Host host,
-                                String title,
-                                String subtitle,
-                                List<String> initialKeys,
-                                List<MainActivity.AppEntry> allApps,
-                                final IconProvider iconProvider,
                                 final ReorderCallback onSave) {
         final Context ctx = host.getContext();
         final AuroraTheme theme = host.getThemeObj();
@@ -420,19 +403,8 @@ final class AppPickerSheet {
                 r.addView(dragHandle, new LinearLayout.LayoutParams(dpx(dp, 34), dpx(dp, 40)));
 
                 MainActivity.AppEntry item = byKey.get(keys.get(i));
-                if (iconProvider != null) {
-                    ImageView iv = new ImageView(ctx);
-                    Drawable iconD = iconProvider.getIcon(keys.get(i));
-                    if (iconD != null) iv.setImageDrawable(iconD);
-                    LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dpx(dp, 26), dpx(dp, 26));
-                    ilp.rightMargin = dpx(dp, 10);
-                    r.addView(iv, ilp);
-                }
                 TextView tv = makeText(ctx, tf, host.sp(15f), theme.textPrimary, true,
                         (i + 1) + ".  " + (item != null ? item.label : ""));
-                tv.setTag("label_tv");
-                tv.setSingleLine(true);
-                tv.setEllipsize(TextUtils.TruncateAt.END);
                 tv.setGravity(Gravity.CENTER_VERTICAL);
                 r.addView(tv, new LinearLayout.LayoutParams(0, dpx(dp, 40), 1f));
 
@@ -479,24 +451,15 @@ final class AppPickerSheet {
                 dpx(dp, 145) + keys.size() * dpx(dp, 58));
         dlg.setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, estH));
         applySheetWindow(dlg, estH);
-        animateSheetEntrance(root, dp);
         dlg.show();
         return dlg;
-    }
-
-    private static void animateSheetEntrance(final View root, float dp) {
-        root.setAlpha(0f);
-        root.setTranslationY(24f * dp);
-        root.animate().alpha(1f).translationY(0f).setDuration(200L)
-                .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
-                .start();
     }
 
     private static void updateDragRowLabels(LinearLayout listCol, List<String> keys, Map<String, MainActivity.AppEntry> byKey) {
         for (int i = 0; i < Math.min(listCol.getChildCount(), keys.size()); i++) {
             View child = listCol.getChildAt(i);
-            if (child instanceof LinearLayout) {
-                View tv = child.findViewWithTag("label_tv");
+            if (child instanceof LinearLayout && ((LinearLayout) child).getChildCount() >= 2) {
+                View tv = ((LinearLayout) child).getChildAt(1);
                 if (tv instanceof TextView) {
                     MainActivity.AppEntry a = byKey.get(keys.get(i));
                     if (a != null) ((TextView) tv).setText((i + 1) + ".  " + a.label);

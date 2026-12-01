@@ -60,23 +60,20 @@ final class SettingsSheetController {
         String getCurrentFontName();
         String getCurrentDensityName();
         String getCurrentCoinActionName();
-        String getCurrentCoinUpActionName();
         String getCurrentClockStyleName();
         String getCurrentSearchEngineName();
         int getPinnedWidgetCount();
         void showDeviceStatus();
         void showPickFavorites();
         void showReorderFavorites();
-        void startHomeInPlaceReorder();
         void applyThemePreset(int styleIdx);
         void pickGalleryWallpaper();
         void onDimPercentChanged(int pct);
-        void onSyncLockWallpaperChanged(boolean syncLock);
+        void onWallLockOnlyChanged(boolean lockOnly);
         void onFlowAnimChanged(boolean on);
         void showIconShapePicker();
         void showIconPackPicker();
         void onShowIconsChanged(boolean on);
-        void onIconSizeScaleChanged(float scale);
         void showFontPicker();
         void onTextScaleChanged(float scale);
         void onUse24HChanged(boolean use24h);
@@ -86,20 +83,21 @@ final class SettingsSheetController {
         void onFavCardsChanged(boolean on);
         void onOneHandGravityChanged(boolean on);
         void onSurfaceUnreadHomeChanged(boolean on);
-        void onContextSuggestionsChanged(boolean on);
         void onShowMediaChanged(boolean on);
         void onShowAgendaChanged(boolean on);
         void openWidgetManager();
-        void onWidgetFramelessChanged(boolean frameless);
         void showDensityPicker();
         void onPullDownSearchChanged(boolean on);
-        void onSearchAutoLaunchChanged(boolean on);
         void onWaveIdleDotsChanged(boolean dots);
         void onWaveAdaptiveAlphaChanged(boolean adaptive);
         void showSearchEnginePicker();
         void onCoinLeftChanged(boolean left);
         void showCoinActionPicker();
-        void showCoinUpActionPicker();
+        String getCurrentRecentsStyleName();
+        void showRecentsStylePicker();
+        void onBottomDockEnabledChanged(boolean on);
+        String getCurrentBottomDockTapName();
+        void showBottomDockTapPicker();
         void onPullLaunchChanged(boolean on);
         void onDoubleTapLockChanged(boolean on);
         void onInlineNotifChanged(boolean on);
@@ -107,24 +105,16 @@ final class SettingsSheetController {
         void onBiometricHideChanged(boolean on);
         void openStickyNoteEditor();
         void openCreateFolder();
-        void openWebShortcutsManager();
         void openHiddenApps();
         void exportBackup();
         void importBackup();
         void openHomeSettings();
         void openBatteryOptimizationSettings();
         void openAppDetailsSettings();
+        void openColorOsBackgroundSettings();
+        void openUsageAccessSettings();
         void openAccessibilitySettings();
         void openNotificationListenerSettings();
-        void onHideStatusBarChanged(boolean hide);
-        String getWeatherCitySummary();
-        void openWeatherCityPicker();
-        void onNotifSummaryChanged(boolean enabled);
-        void openNotifPrivacyAppsPicker();
-        void openNotifSummaryHoursPicker();
-        void onUsageBreakerChanged(boolean enabled);
-        String getUsageBreakerSummary();
-        void openUsageBreakerConfig();
     }
 
     static Dialog show(final Host host) {
@@ -172,13 +162,13 @@ final class SettingsSheetController {
 
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        String verName = "3.0.0";
+        String verName = "3.1.0";
         try {
             String vn = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             if (vn != null && !vn.isEmpty()) verName = vn;
         } catch (Throwable ignored) {}
         TextView titleTv = makeText(ctx, tf, host.sp(19f), theme.textPrimary, true, "流光桌面设置");
-        TextView subTv = makeText(ctx, tf, host.sp(11.5f), theme.textSecondary, false, "v" + verName);
+        TextView subTv = makeText(ctx, tf, host.sp(11.5f), theme.textSecondary, false, "v" + verName + " · ColorOS 17 优化");
         subTv.setPadding(0, Math.round(2 * dp), 0, 0);
         titleCol.addView(titleTv);
         titleCol.addView(subTv);
@@ -218,7 +208,7 @@ final class SettingsSheetController {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(Math.round(16 * dp), Math.round(10 * dp), Math.round(16 * dp), Math.round(28 * dp));
 
-        // ==================== 顶部系统权限与保活体检摘要条（可展开详情） ====================
+        // ==================== 顶部系统权限与 ColorOS 17 后台体检摘要条（可展开详情） ====================
         LinearLayout healthBanner = makeGroupCard(ctx, theme, dp);
         LinearLayout bannerRow = makeBaseRow(ctx, dp);
         final VectorGlyphView bannerIcon = new VectorGlyphView(ctx, VectorGlyphView.IC_SHIELD, theme.accent, dp);
@@ -231,7 +221,8 @@ final class SettingsSheetController {
         biLp.rightMargin = Math.round(12 * dp);
         bannerRow.addView(bannerIconWrap, biLp);
 
-        LinearLayout bannerTitleCol = makeTitleCol(ctx, tf, host, theme, dp, "系统权限与保活体检", "默认桌面 · 常驻守护 · 电池白名单 · 无障碍 · 通知");
+        LinearLayout bannerTitleCol = makeTitleCol(ctx, tf, host, theme, dp,
+                "系统权限与后台控制体检", "默认桌面 · 电池白名单 · 无障碍 · 通知 · 智能记忆模式");
         bannerRow.addView(bannerTitleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView bannerBadge = makeText(ctx, tf, host.sp(11.6f), theme.accent, true, "");
@@ -252,40 +243,43 @@ final class SettingsSheetController {
                 "设为系统默认桌面", "确保按 Home 键或上滑秒回流光桌面",
                 () -> isDefaultHomeApp(ctx), "去设置", host::openHomeSettings));
         addDivider(ctx, theme, dp, gHealth);
+        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_BATTERY,
+                "忽略电池优化（白名单）", "阻止后台省电策略异常冻结或延迟唤醒",
+                () -> isIgnoringBatteryOpt(ctx), "去放行", host::openBatteryOptimizationSettings));
+        addDivider(ctx, theme, dp, gHealth);
+        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_LOCK,
+                "无障碍手势服务（零唤醒模式）", "驱动双击锁屏与下拉通知栏，后台零窗口事件唤醒",
+                GestureLockService::isRunning, "去开启", host::openAccessibilitySettings));
+        addDivider(ctx, theme, dp, gHealth);
+        statusRefreshers.add(addNotifHealthRow(ctx, tf, host, theme, dp, gHealth, statusRefreshers));
+        addDivider(ctx, theme, dp, gHealth);
+        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_LAYERS,
+                "使用情况访问权限（推荐增强）", "仅前台按需同步跨应用切换与「最后关闭」记录",
+                () -> RecentAppsTracker.hasUsageAccessPermission(ctx), "去开启", host::openUsageAccessSettings));
+        addDivider(ctx, theme, dp, gHealth);
         addSwitchRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_SHIELD,
-                "后台常驻守护服务", "防止系统回收桌面进程，实现退回桌面零重载",
-                prefs.getBoolean("keep_alive", true), on -> {
+                "强力前台守护（可选）", "默认采用 ColorOS 17 智能记忆模式；仅低内存频繁重载时开启",
+                prefs.getBoolean(ColorOsBackgroundPolicy.K_KEEP_ALIVE, false), on -> {
                     host.onKeepAliveChanged(on);
                     for (Runnable r : statusRefreshers) r.run();
                 });
         addDivider(ctx, theme, dp, gHealth);
-        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_BATTERY,
-                "忽略电池优化（白名单）", "阻止后台省电策略冻结或延迟桌面唤醒",
-                () -> isIgnoringBatteryOpt(ctx), "去放行", host::openBatteryOptimizationSettings));
-        addDivider(ctx, theme, dp, gHealth);
-        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_LOCK,
-                "无障碍手势服务", "驱动双击锁屏、单手拉通知栏与一键多任务后台",
-                GestureLockService::isRunning, "去开启", host::openAccessibilitySettings));
-        addDivider(ctx, theme, dp, gHealth);
-        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_BELL,
-                "通知使用权（兼系统级保活）", "驱动通知胶囊、音乐控制并让系统持久绑定进程",
-                () -> isNotificationListenerEnabled(ctx), "去授权", host::openNotificationListenerSettings));
-        addDivider(ctx, theme, dp, gHealth);
-        addActionRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_SHIELD,
-                "系统耗电与自启动详情", "ColorOS / 一加建议开启「允许完全后台行为」与「允许自启动」",
-                "前往", host::openAppDetailsSettings);
+        String oemTitle = ColorOsBackgroundPolicy.isOplusDevice() ? "ColorOS 后台与自启动设置" : "系统耗电与自启动详情";
+        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_SHIELD,
+                oemTitle, "建议允许后台活动与自启动；若无障碍灰显请在详情右上角「允许受限设置」",
+                () -> !ColorOsBackgroundPolicy.isBackgroundRestricted(ctx), "已受限", host::openColorOsBackgroundSettings));
         gHealthWrap.addView(gHealth, ghLp);
 
-        int initialOk = countHealthyItems(ctx, prefs);
-        gHealthWrap.setVisibility(initialOk == 5 ? View.GONE : View.VISIBLE);
+        int initialOk = countHealthyItems(ctx);
+        gHealthWrap.setVisibility(initialOk == 4 ? View.GONE : View.VISIBLE);
         Runnable refreshBanner = () -> {
-            int okCount = countHealthyItems(ctx, prefs);
+            int okCount = countHealthyItems(ctx);
             boolean expanded = gHealthWrap.getVisibility() == View.VISIBLE;
-            if (okCount == 5) {
+            if (okCount == 4) {
                 int green = theme.isLight ? 0xFF059669 : 0xFF34D399;
                 bannerIcon.setColor(green);
                 bannerIconBg.setColor(theme.isLight ? 0x1A10B981 : 0x2634D399);
-                bannerBadge.setText(expanded ? "5/5 已就绪 ▴" : "5/5 已就绪 ✓");
+                bannerBadge.setText(expanded ? "4/4 已就绪 ▴" : "4/4 已就绪 ✓");
                 bannerBadge.setTextColor(green);
                 GradientDrawable bg = new GradientDrawable();
                 bg.setColor(theme.isLight ? 0x1A10B981 : 0x2634D399);
@@ -295,7 +289,7 @@ final class SettingsSheetController {
                 int amber = theme.isLight ? 0xFFD97706 : 0xFFFBBF24;
                 bannerIcon.setColor(amber);
                 bannerIconBg.setColor(theme.isLight ? 0x1AF59E0B : 0x28F59E0B);
-                bannerBadge.setText(okCount + "/5 待完善 " + (expanded ? "▴" : "›"));
+                bannerBadge.setText(okCount + "/4 待完善 " + (expanded ? "▴" : "›"));
                 bannerBadge.setTextColor(amber);
                 GradientDrawable bg = new GradientDrawable();
                 bg.setColor(theme.isLight ? 0x1AF59E0B : 0x28F59E0B);
@@ -370,7 +364,7 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gAppearance);
-        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_SHAPES, "图标造型", "超椭圆、液态玻璃、真莫奈与 Anycons 极简符号",
+        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_SHAPES, "图标造型", "超椭圆、液态玻璃与 Niagara Dots 圆点",
                 host.getCurrentIconShapeName(), () -> {
             dlg.dismiss();
             host.showIconShapePicker();
@@ -384,7 +378,7 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gAppearance);
-        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_CLOCK, "时钟排版风格", "经典 / 粗体 / 居中 / 指针表盘 / 无时钟",
+        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_CLOCK, "时钟排版风格", "经典纤巧 / 现代圆润 / 极简居中",
                 host.getCurrentClockStyleName(), () -> {
             dlg.dismiss();
             host.showClockStylePicker();
@@ -402,8 +396,8 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, moreAppearanceBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_WALLPAPER, "同步更新系统锁屏壁纸", "默认关闭以保护原有锁屏；开启后昼夜切换将同步至锁屏",
-                prefs.getBoolean("sync_lock_wallpaper_v1", false), host::onSyncLockWallpaperChanged);
+        addSwitchRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_WALLPAPER, "仅同步锁屏壁纸", "日出日落仅更新锁屏，保留当前桌面壁纸",
+                prefs.getBoolean("wall_lock_only_v1", false), host::onWallLockOnlyChanged);
 
         addDivider(ctx, theme, dp, moreAppearanceBox);
         addSwitchRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_SPARK, "极光流体微动", "触摸壁纸时的微光涟漪反馈",
@@ -419,16 +413,6 @@ final class SettingsSheetController {
         addDivider(ctx, theme, dp, moreAppearanceBox);
         addSwitchRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_EYE_OFF, "显示应用图标", "关闭则切换为极简纯文字模式",
                 prefs.getBoolean("show_icons", true), host::onShowIconsChanged);
-
-        addDivider(ctx, theme, dp, moreAppearanceBox);
-        float curIconScale = Math.max(0.80f, Math.min(1.25f, prefs.getFloat(IconRenderer.K_ICON_SIZE_SCALE, 1.0f)));
-        int iconScaleStep = Math.max(0, Math.min(9, Math.round((curIconScale - 0.80f) / 0.05f)));
-        addSliderRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_SHAPES, "图标视觉大小",
-                String.format(Locale.ROOT, "%.0f%%", curIconScale * 100f), 9, iconScaleStep, val -> {
-            float ns = 0.80f + val * 0.05f;
-            host.onIconSizeScaleChanged(ns);
-            return String.format(Locale.ROOT, "%.0f%%", ns * 100f);
-        });
 
         addDivider(ctx, theme, dp, moreAppearanceBox);
         float curScale = prefs.getFloat("text_scale", 1.0f);
@@ -459,9 +443,9 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gHome);
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_SORT, "调整首页排序（支持混排）", "在首页原地长按手柄自由拖拽应用与文件夹", "", () -> {
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_SORT, "调整常用应用顺序", "自定义首页应用上下排列", "", () -> {
             dlg.dismiss();
-            host.startHomeInPlaceReorder();
+            host.showReorderFavorites();
         });
 
         addDivider(ctx, theme, dp, gHome);
@@ -472,7 +456,7 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gHome);
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_CARD, "桌面微件堆叠 (Widget Stack)", "顶部横滑最多堆叠 4 个原生小组件",
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_CARD, "桌面原生小组件 (Widgets)", "将系统天气、待办等微件贴到首页顶部一体流",
                 "已贴 " + host.getPinnedWidgetCount() + " 个", () -> {
             dlg.dismiss();
             host.openWidgetManager();
@@ -494,10 +478,6 @@ final class SettingsSheetController {
                 prefs.getBoolean("surface_unread_home_v1", true), host::onSurfaceUnreadHomeChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_MUSIC, "情景智能应用推荐", "连接有线或蓝牙耳机时自动推荐最常使用的音乐/播客",
-                prefs.getBoolean(ContextSuggestionEngine.K_CONTEXT_SUGGESTIONS, true), host::onContextSuggestionsChanged);
-
-        addDivider(ctx, theme, dp, moreHomeBox);
         addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_CARD, "常用应用毛玻璃底衬", "为首页常用应用行添加柔光卡片背景",
                 prefs.getBoolean("fav_cards_v2", false), host::onFavCardsChanged);
 
@@ -506,27 +486,12 @@ final class SettingsSheetController {
                 prefs.getBoolean("one_hand_gravity_v1", true), host::onOneHandGravityChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_WIDGET, "微件无框透明模式", "去除桌面与浮层微件的多余毛玻璃外框",
-                prefs.getBoolean(WidgetHostHelper.K_WIDGET_FRAMELESS, true), host::onWidgetFramelessChanged);
-
-        addDivider(ctx, theme, dp, moreHomeBox);
         addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_SPARK, "顶部一览媒体控制条", "播放音乐时自动浮现极简专辑封面与 2dp 进度线",
                 prefs.getBoolean("show_media", true), host::onShowMediaChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_CLOCK, "顶部一览近期日程", "在首页状态栏下方展示未来 7 日即将开始的日历事件",
+        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_CLOCK, "顶部一览近期日程", "在首页状态栏下方展示即将开始的日历事件",
                 prefs.getBoolean("show_agenda", false), host::onShowAgendaChanged);
-
-        addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_EYE_OFF, "隐藏首页系统状态栏（去双时钟）", "仅在首页隐藏系统顶栏避免双时钟冲突，滑入全部应用/搜索自动恢复",
-                prefs.getBoolean("hide_status_bar_v1", false), host::onHideStatusBarChanged);
-
-        addDivider(ctx, theme, dp, moreHomeBox);
-        addActionRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_SUN, "手动选择天气城市", "免定位权限直接搜索并绑定实时预报城市",
-                host.getWeatherCitySummary(), () -> {
-            dlg.dismiss();
-            host.openWeatherCityPicker();
-        });
 
         addExpandToggleRow(ctx, tf, host, theme, dp, gHome, "更多排版细节", moreHomeBox);
         gHome.addView(moreHomeBox);
@@ -538,10 +503,6 @@ final class SettingsSheetController {
 
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "首页下拉呼出极速搜索", "关闭则首页下拉直接展开系统通知栏",
                 prefs.getBoolean("pull_down_search_v1", true), host::onPullDownSearchChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SEARCH, "唯一命中应用自动打开", "搜索仅剩 1 个匹配应用时停顿 380ms 自动启动（默认关闭）",
-                prefs.getBoolean(SearchController.K_SEARCH_AUTO_LAUNCH, false), host::onSearchAutoLaunchChanged);
 
         addDivider(ctx, theme, dp, gGesture);
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SPARK, "字母导轨静默圆点模式", "静止显示极简圆点，触碰展开流体字母",
@@ -559,17 +520,10 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮轻点动作", "可绑定搜索、多任务、语音或任意应用/文件夹",
+        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮轻点动作", "切换极速搜索、多任务后台、语音或隐藏",
                 host.getCurrentCoinActionName(), () -> {
             dlg.dismiss();
             host.showCoinActionPicker();
-        });
-
-        addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮上滑动作", "单手上滑悬浮圆钮触发的自定义动作",
-                host.getCurrentCoinUpActionName(), () -> {
-            dlg.dismiss();
-            host.showCoinUpActionPicker();
         });
 
         addDivider(ctx, theme, dp, gGesture);
@@ -585,26 +539,26 @@ final class SettingsSheetController {
                 prefs.getBoolean("double_tap_lock", true), host::onDoubleTapLockChanged);
 
         addDivider(ctx, theme, dp, gGesture);
+        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_LAYERS, "后台多任务显示样式", "切换 ColorOS 17 折叠堆叠卡片或系统原生多任务",
+                host.getCurrentRecentsStyleName(), () -> {
+            dlg.dismiss();
+            host.showRecentsStylePicker();
+        });
+
+        addDivider(ctx, theme, dp, gGesture);
+        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "底部滑动快速启动条", "左右滑动快速启动最后关闭/最近应用，上滑呼出堆叠后台",
+                prefs.getBoolean("bottom_quick_dock_v310", true), host::onBottomDockEnabledChanged);
+
+        addDivider(ctx, theme, dp, gGesture);
+        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SPARK, "底部滑条轻点动作", "切换打开折叠堆叠后台或直接启动最后关闭应用",
+                host.getCurrentBottomDockTapName(), () -> {
+            dlg.dismiss();
+            host.showBottomDockTapPicker();
+        });
+
+        addDivider(ctx, theme, dp, gGesture);
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_BELL, "首页内嵌未读通知", "在对应常用应用名称下方显示最新消息摘要",
                 prefs.getBoolean("inline_notif", true), host::onInlineNotifChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_BELL, "通知摘要批量收纳", "按需过滤低优先级非即时通知到首页摘要胶囊（默认关闭）",
-                prefs.getBoolean(NotificationSummaryManager.K_SUMMARY_ENABLED, false), host::onNotifSummaryChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SHIELD, "隐私通知脱敏应用", "仅显示未读提醒与数量，隐藏发件人及正文",
-                "", () -> {
-            dlg.dismiss();
-            host.openNotifPrivacyAppsPicker();
-        });
-
-        addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_CLOCK, "摘要投递时段", "设置通知摘要重点提醒的每日整点时段",
-                "", () -> {
-            dlg.dismiss();
-            host.openNotifSummaryHoursPicker();
-        });
 
         content.addView(gGesture);
 
@@ -624,27 +578,10 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gTools);
-        addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_GLOBE, "添加网页快捷方式", "将任意网址作为应用固定到桌面或常用列表", "", () -> {
-            dlg.dismiss();
-            host.openWebShortcutsManager();
-        });
-
-        addDivider(ctx, theme, dp, gTools);
         addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_EYE_OFF, "已隐藏的应用", "查看并恢复隐藏的桌面应用",
                 host.getHiddenCount() + " 个", () -> {
             dlg.dismiss();
             host.openHiddenApps();
-        });
-
-        addDivider(ctx, theme, dp, gTools);
-        addSwitchRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_CLOCK, "防沉迷使用提醒 (Usage Breaker)", "连续使用特定应用超时后温和提示休息（默认关闭，需无障碍服务）",
-                prefs.getBoolean(GestureLockService.K_USAGE_BREAKER_ENABLED, false), host::onUsageBreakerChanged);
-
-        addDivider(ctx, theme, dp, gTools);
-        addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_CLOCK, "防沉迷时长与目标应用", "设置提醒阈值及需要守护的应用",
-                host.getUsageBreakerSummary(), () -> {
-            dlg.dismiss();
-            host.openUsageBreakerConfig();
         });
 
         addDivider(ctx, theme, dp, gTools);
@@ -680,11 +617,6 @@ final class SettingsSheetController {
             w.setDimAmount(0.42f);
             w.setWindowAnimations(android.R.style.Animation_InputMethod);
         }
-        root.setAlpha(0f);
-        root.setTranslationY(24f * dp);
-        root.animate().alpha(1f).translationY(0f).setDuration(200L)
-                .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
-                .start();
         dlg.show();
         return dlg;
     }
@@ -718,14 +650,74 @@ final class SettingsSheetController {
         }
     }
 
-    private static int countHealthyItems(Context ctx, SharedPreferences prefs) {
+    private static int countHealthyItems(Context ctx) {
         int ok = 0;
         if (isDefaultHomeApp(ctx)) ok++;
-        if (prefs.getBoolean("keep_alive", true)) ok++;
         if (isIgnoringBatteryOpt(ctx)) ok++;
         if (GestureLockService.isRunning()) ok++;
-        if (isNotificationListenerEnabled(ctx)) ok++;
+        if (ColorOsBackgroundPolicy.evaluateNotificationHealth(
+                isNotificationListenerEnabled(ctx), NotificationHubService.isConnected())
+                == ColorOsBackgroundPolicy.NOTIF_CONNECTED) {
+            ok++;
+        }
         return ok;
+    }
+
+    private static Runnable addNotifHealthRow(final Context ctx, Typeface tf, final Host host, final AuroraTheme theme,
+                                              final float dp, LinearLayout card, final List<Runnable> allRefreshers) {
+        final LinearLayout row = makeBaseRow(ctx, dp);
+        row.addView(makeIconWrap(ctx, theme, dp, VectorGlyphView.IC_BELL));
+        row.addView(makeTitleCol(ctx, tf, host, theme, dp,
+                "通知使用权（兼系统级保活）", "驱动通知胶囊、堆叠卡片消息预览与系统持久绑定"),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView badge = makeText(ctx, tf, host.sp(11.6f), theme.accent, true, "");
+        badge.setPadding(Math.round(10 * dp), Math.round(5 * dp), Math.round(10 * dp), Math.round(5 * dp));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.leftMargin = Math.round(8 * dp);
+        row.addView(badge, blp);
+
+        Runnable refresh = () -> {
+            int state = ColorOsBackgroundPolicy.evaluateNotificationHealth(
+                    isNotificationListenerEnabled(ctx), NotificationHubService.isConnected());
+            if (state == ColorOsBackgroundPolicy.NOTIF_CONNECTED) {
+                badge.setText("✓ 已就绪");
+                badge.setTextColor(theme.isLight ? 0xFF059669 : 0xFF34D399);
+                GradientDrawable g = new GradientDrawable();
+                g.setColor(theme.isLight ? 0x1A10B981 : 0x2634D399);
+                g.setCornerRadius(12 * dp);
+                badge.setBackground(g);
+            } else {
+                badge.setText(state == ColorOsBackgroundPolicy.NOTIF_DISCONNECTED ? "已断开 · 重连 ›" : "去授权 ›");
+                badge.setTextColor(theme.isLight ? 0xFFD97706 : 0xFFFBBF24);
+                GradientDrawable g = new GradientDrawable();
+                g.setColor(theme.isLight ? 0x1AF59E0B : 0x28F59E0B);
+                g.setStroke(Math.max(1, Math.round(0.8f * dp)), 0x55F59E0B);
+                g.setCornerRadius(12 * dp);
+                badge.setBackground(g);
+            }
+        };
+        refresh.run();
+
+        row.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            int state = ColorOsBackgroundPolicy.evaluateNotificationHealth(
+                    isNotificationListenerEnabled(ctx), NotificationHubService.isConnected());
+            if (state == ColorOsBackgroundPolicy.NOTIF_DISCONNECTED) {
+                NotificationHubService.requestRebindSafe(ctx);
+                android.widget.Toast.makeText(ctx, "已请求系统重新连接通知服务…", android.widget.Toast.LENGTH_SHORT).show();
+                row.postDelayed(() -> {
+                    for (Runnable r : allRefreshers) r.run();
+                    if (!NotificationHubService.isConnected()) {
+                        host.openNotificationListenerSettings();
+                    }
+                }, 650L);
+            } else {
+                host.openNotificationListenerSettings();
+            }
+        });
+        card.addView(row);
+        return refresh;
     }
 
     private static void addExpandToggleRow(Context ctx, Typeface tf, Host host, AuroraTheme theme, float dp,

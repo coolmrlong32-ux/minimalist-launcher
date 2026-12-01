@@ -18,7 +18,6 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
@@ -42,15 +41,11 @@ final class NiagaraHeaderView extends LinearLayout {
     static final int CLOCK_CLASSIC = 0;
     static final int CLOCK_BOLD = 1;
     static final int CLOCK_CENTERED = 2;
-    static final int CLOCK_ANALOG = 3;
-    static final int CLOCK_HIDDEN = 4;
 
     static final String[] CLOCK_STYLE_NAMES = {
             "经典纤巧 · 左对齐",
             "现代圆润 · 粗体",
-            "极简居中 · 壁纸构图",
-            "极简模拟 · 指针表盘",
-            "无时钟 · 极致壁纸"
+            "极简居中 · 壁纸构图"
     };
 
     interface Callbacks {
@@ -60,10 +55,8 @@ final class NiagaraHeaderView extends LinearLayout {
         void onDeviceStatusClick();
         void onAgendaClick();
         void onNoteClick();
-        void onNotifSummaryClick();
         void onMediaClick();
         void onMediaTransport(int which);
-        void onMediaDismiss();
         void onLongPress();
     }
 
@@ -75,7 +68,6 @@ final class NiagaraHeaderView extends LinearLayout {
 
     private final LinearLayout contentBox;
     private final TextClock mainClockView;
-    private final AnalogClockView analogClockView;
     private final TextView dateLunarView;
     private final HeroStatusBarView heroStatusBar;
 
@@ -85,9 +77,6 @@ final class NiagaraHeaderView extends LinearLayout {
     private final LinearLayout noteRow;
     private final TextView noteText;
 
-    private final LinearLayout notifSummaryRow;
-    private final TextView notifSummaryText;
-
     private final LinearLayout mediaBar;
     private final ImageView mediaArtView;
     private final TextView mediaTitleView;
@@ -96,7 +85,6 @@ final class NiagaraHeaderView extends LinearLayout {
     private final View mediaProgressFill;
 
     private final LinearLayout homeWidgetsBox;
-    private final NiagaraWidgetStackView widgetStackView;
     private final View gravitySpacer;
 
     NiagaraHeaderView(Context ctx, AuroraTheme theme, Typeface typeface, float textScale,
@@ -131,16 +119,6 @@ final class NiagaraHeaderView extends LinearLayout {
         }
         contentBox.addView(mainClockView, new LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        analogClockView = new AnalogClockView(ctx, theme, dp);
-        analogClockView.setVisibility(View.GONE);
-        if (cb != null) {
-            analogClockView.setOnClickListener(v -> cb.onClockClick());
-            analogClockView.setOnLongClickListener(v -> { cb.onLongPress(); return true; });
-        }
-        LayoutParams acLp = new LayoutParams(dp(92), dp(92));
-        acLp.bottomMargin = dp(4);
-        contentBox.addView(analogClockView, acLp);
 
         // 2. 日期 · 星期 · 农历（自然字距，无冗余符号）
         dateLunarView = new TextView(ctx);
@@ -209,27 +187,6 @@ final class NiagaraHeaderView extends LinearLayout {
         LayoutParams ntLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ntLp.topMargin = dp(2);
         contentBox.addView(noteRow, ntLp);
-
-        // 5.5 可折叠通知摘要微胶囊（开启通知摘要且存在已收纳通知时呈现）
-        notifSummaryRow = new LinearLayout(ctx);
-        notifSummaryRow.setOrientation(HORIZONTAL);
-        notifSummaryRow.setGravity(Gravity.CENTER_VERTICAL);
-        notifSummaryRow.setBackground(theme.subtleGhostPill(dp, 12));
-        notifSummaryRow.setPadding(dp(10), dp(5), dp(10), dp(5));
-        notifSummaryRow.setVisibility(View.GONE);
-        VectorGlyphView sumIc = new VectorGlyphView(ctx, VectorGlyphView.IC_BELL, theme.accent, dp);
-        LayoutParams sicLp = new LayoutParams(dp(13), dp(13));
-        sicLp.rightMargin = dp(6);
-        notifSummaryRow.addView(sumIc, sicLp);
-        notifSummaryText = makeSubText(ctx, 12.2f, theme.textPrimary, true);
-        notifSummaryRow.addView(notifSummaryText, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        if (cb != null) {
-            notifSummaryRow.setOnClickListener(v -> cb.onNotifSummaryClick());
-            notifSummaryRow.setOnLongClickListener(v -> { cb.onLongPress(); return true; });
-        }
-        LayoutParams nsLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nsLp.topMargin = dp(5);
-        contentBox.addView(notifSummaryRow, nsLp);
 
         // 6. 原生极简无边框媒体微条（圆角小封面 + 矢量播放控制 + 2dp 细进度线）
         mediaBar = new LinearLayout(ctx);
@@ -301,64 +258,17 @@ final class NiagaraHeaderView extends LinearLayout {
         if (cb != null) {
             mediaBar.setOnClickListener(v -> cb.onMediaClick());
             mediaBar.setOnLongClickListener(v -> { cb.onLongPress(); return true; });
-            final int touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
-            final float[] mDown = new float[2];
-            final boolean[] mSwiping = new boolean[1];
-            mediaBar.setOnTouchListener((v, ev) -> {
-                int act = ev.getActionMasked();
-                if (act == MotionEvent.ACTION_DOWN) {
-                    mDown[0] = ev.getRawX();
-                    mDown[1] = ev.getRawY();
-                    mSwiping[0] = false;
-                    return false;
-                }
-                float dx = ev.getRawX() - mDown[0];
-                float dy = ev.getRawY() - mDown[1];
-                if (act == MotionEvent.ACTION_MOVE) {
-                    if (!mSwiping[0] && -dx > touchSlop && -dx > Math.abs(dy) * 1.8f) {
-                        mSwiping[0] = true;
-                        if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
-                    }
-                    if (mSwiping[0]) {
-                        float tx = Math.min(0f, dx);
-                        v.setTranslationX(tx);
-                        v.setAlpha(Math.max(0.25f, 1f + tx / dp(180)));
-                        return true;
-                    }
-                    return false;
-                }
-                if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
-                    if (mSwiping[0]) {
-                        mSwiping[0] = false;
-                        if (act == MotionEvent.ACTION_UP && dx < -dp(56)) {
-                            v.animate().translationX(-dp(160)).alpha(0f).setDuration(140)
-                                    .withEndAction(() -> {
-                                        v.setTranslationX(0f);
-                                        v.setAlpha(1f);
-                                        cb.onMediaDismiss();
-                                    }).start();
-                        } else {
-                            v.animate().translationX(0f).alpha(1f).setDuration(160).start();
-                        }
-                        return true;
-                    }
-                }
-                return false;
-            });
         }
         LayoutParams mbLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mbLp.topMargin = dp(4);
         contentBox.addView(mediaBar, mbLp);
 
-        // 7. 原生桌面微件堆叠容器 (Widget Stack)
+        // 7. 原生桌面微件宿主容器
         homeWidgetsBox = new LinearLayout(ctx);
         homeWidgetsBox.setOrientation(VERTICAL);
         homeWidgetsBox.setVisibility(View.GONE);
-        widgetStackView = new NiagaraWidgetStackView(ctx, theme, dp);
-        homeWidgetsBox.addView(widgetStackView, new LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LayoutParams hwLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hwLp.topMargin = dp(8);
+        hwLp.topMargin = dp(4);
         contentBox.addView(homeWidgetsBox, hwLp);
 
         // 8. 单手黄金区呼吸留白垫片（内容少时自然下沉常用列表，贴微件或多应用时自动收紧同滚）
@@ -404,7 +314,7 @@ final class NiagaraHeaderView extends LinearLayout {
     }
 
     void applyClockStyle(int style) {
-        this.clockStyle = Math.max(CLOCK_CLASSIC, Math.min(CLOCK_HIDDEN, style));
+        this.clockStyle = Math.max(CLOCK_CLASSIC, Math.min(CLOCK_CENTERED, style));
         boolean centered = (this.clockStyle == CLOCK_CENTERED);
         contentBox.setGravity(centered ? Gravity.CENTER_HORIZONTAL : Gravity.START);
         heroStatusBar.setCentered(centered);
@@ -412,10 +322,6 @@ final class NiagaraHeaderView extends LinearLayout {
         LayoutParams cLp = (LayoutParams) mainClockView.getLayoutParams();
         cLp.gravity = centered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
         mainClockView.setLayoutParams(cLp);
-
-        LayoutParams acLp = (LayoutParams) analogClockView.getLayoutParams();
-        acLp.gravity = centered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
-        analogClockView.setLayoutParams(acLp);
 
         LayoutParams dLp = (LayoutParams) dateLunarView.getLayoutParams();
         dLp.gravity = centered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
@@ -430,39 +336,18 @@ final class NiagaraHeaderView extends LinearLayout {
         nLp.gravity = centered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
         noteRow.setLayoutParams(nLp);
 
-        LayoutParams nsLp = (LayoutParams) notifSummaryRow.getLayoutParams();
-        nsLp.gravity = centered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
-        notifSummaryRow.setLayoutParams(nsLp);
-
-        if (this.clockStyle == CLOCK_HIDDEN) {
-            mainClockView.setVisibility(View.GONE);
-            analogClockView.setVisibility(View.GONE);
-        } else if (this.clockStyle == CLOCK_ANALOG) {
-            mainClockView.setVisibility(View.GONE);
-            analogClockView.setVisibility(View.VISIBLE);
-            analogClockView.tick();
+        if (this.clockStyle == CLOCK_BOLD) {
+            mainClockView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f * textScale);
+            mainClockView.setLetterSpacing(-0.01f);
+        } else if (this.clockStyle == CLOCK_CENTERED) {
+            mainClockView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+            mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f * textScale);
+            mainClockView.setLetterSpacing(0.02f);
         } else {
-            analogClockView.setVisibility(View.GONE);
-            mainClockView.setVisibility(View.VISIBLE);
-            if (this.clockStyle == CLOCK_BOLD) {
-                mainClockView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-                mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f * textScale);
-                mainClockView.setLetterSpacing(-0.01f);
-            } else if (this.clockStyle == CLOCK_CENTERED) {
-                mainClockView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-                mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f * textScale);
-                mainClockView.setLetterSpacing(0.02f);
-            } else {
-                mainClockView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-                mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 46f * textScale);
-                mainClockView.setLetterSpacing(0.01f);
-            }
-        }
-    }
-
-    void tickAnalogClock() {
-        if (clockStyle == CLOCK_ANALOG && analogClockView != null) {
-            analogClockView.tick();
+            mainClockView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+            mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 46f * textScale);
+            mainClockView.setLetterSpacing(0.01f);
         }
     }
 
@@ -526,21 +411,6 @@ final class NiagaraHeaderView extends LinearLayout {
         }
     }
 
-    void updateNotifSummary(int count, String preview) {
-        if (count <= 0) {
-            notifSummaryRow.setVisibility(View.GONE);
-        } else {
-            String txt = "通知摘要 · " + count + " 条"
-                    + (preview != null && !preview.isEmpty() ? (" · " + preview) : "   ›");
-            notifSummaryText.setText(txt);
-            if (notifSummaryRow.getVisibility() != View.VISIBLE) {
-                notifSummaryRow.setAlpha(0f);
-                notifSummaryRow.setVisibility(View.VISIBLE);
-                notifSummaryRow.animate().alpha(1f).setDuration(180).start();
-            }
-        }
-    }
-
     void updateMedia(Bitmap art, String title, String artist, boolean playing, long posMs, long durMs) {
         if (TextUtils.isEmpty(title)) {
             mediaBar.setVisibility(View.GONE);
@@ -561,11 +431,12 @@ final class NiagaraHeaderView extends LinearLayout {
         } else {
             mediaProgressFill.setScaleX(0f);
         }
-        if (mediaBar.getVisibility() != View.VISIBLE) {
-            mediaBar.setAlpha(0f);
-            mediaBar.setTranslationY(dp(6));
-            mediaBar.setVisibility(View.VISIBLE);
-            mediaBar.animate().alpha(1f).translationY(0f).setDuration(180).start();
+        mediaBar.setVisibility(View.VISIBLE);
+    }
+
+    void clearTransientMediaArt() {
+        if (mediaArtView != null) {
+            mediaArtView.setImageDrawable(null);
         }
     }
 
@@ -583,10 +454,6 @@ final class NiagaraHeaderView extends LinearLayout {
 
     LinearLayout getWidgetsContainer() {
         return homeWidgetsBox;
-    }
-
-    NiagaraWidgetStackView getWidgetStackView() {
-        return widgetStackView;
     }
 
     int measureContentHeightWithoutSpacer(int widthPx) {
@@ -611,86 +478,6 @@ final class NiagaraHeaderView extends LinearLayout {
     }
 
     boolean hasPinnedWidgetsVisible() {
-        return homeWidgetsBox.getVisibility() == View.VISIBLE
-                && widgetStackView.getVisibility() == View.VISIBLE;
-    }
-
-    /** 极简线性矢量模拟指针表盘（按分钟/亮屏刷新，零空转重绘）。 */
-    private static final class AnalogClockView extends View {
-        private final AuroraTheme theme;
-        private final float dp;
-        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint handPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint accentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        AnalogClockView(Context ctx, AuroraTheme theme, float dp) {
-            super(ctx);
-            this.theme = theme;
-            this.dp = dp;
-            ringPaint.setStyle(Paint.Style.STROKE);
-            ringPaint.setColor(theme.textPrimary);
-            ringPaint.setAlpha(theme.isLight ? 48 : 68);
-            ringPaint.setStrokeWidth(1.6f * dp);
-
-            handPaint.setStyle(Paint.Style.STROKE);
-            handPaint.setColor(theme.textPrimary);
-            handPaint.setStrokeCap(Paint.Cap.ROUND);
-
-            accentPaint.setStyle(Paint.Style.FILL);
-            accentPaint.setColor(theme.accent);
-        }
-
-        void tick() {
-            invalidate();
-        }
-
-        @Override
-        protected void onAttachedToWindow() {
-            super.onAttachedToWindow();
-            invalidate();
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            int w = getWidth(), h = getHeight();
-            if (w <= 0 || h <= 0) return;
-            float cx = w * 0.5f, cy = h * 0.5f;
-            float r = Math.min(w, h) * 0.46f;
-
-            canvas.drawCircle(cx, cy, r, ringPaint);
-            handPaint.setStrokeWidth(1.5f * dp);
-            handPaint.setAlpha(theme.isLight ? 110 : 140);
-            for (int i = 0; i < 12; i++) {
-                double ang = Math.toRadians(i * 30.0 - 90.0);
-                float innerR = (i % 3 == 0) ? r * 0.78f : r * 0.87f;
-                canvas.drawLine(
-                        (float) (cx + Math.cos(ang) * innerR),
-                        (float) (cy + Math.sin(ang) * innerR),
-                        (float) (cx + Math.cos(ang) * r * 0.94f),
-                        (float) (cy + Math.sin(ang) * r * 0.94f),
-                        handPaint);
-            }
-
-            java.util.Calendar cal = java.util.Calendar.getInstance();
-            float min = cal.get(java.util.Calendar.MINUTE);
-            float hr = (cal.get(java.util.Calendar.HOUR) % 12) + min / 60f;
-            double hrAng = Math.toRadians(hr * 30f - 90f);
-            double minAng = Math.toRadians(min * 6f - 90f);
-
-            handPaint.setAlpha(245);
-            handPaint.setStrokeWidth(3.0f * dp);
-            canvas.drawLine(cx, cy,
-                    (float) (cx + Math.cos(hrAng) * r * 0.52f),
-                    (float) (cy + Math.sin(hrAng) * r * 0.52f),
-                    handPaint);
-
-            handPaint.setStrokeWidth(2.0f * dp);
-            canvas.drawLine(cx, cy,
-                    (float) (cx + Math.cos(minAng) * r * 0.76f),
-                    (float) (cy + Math.sin(minAng) * r * 0.76f),
-                    handPaint);
-
-            canvas.drawCircle(cx, cy, 3.4f * dp, accentPaint);
-        }
+        return homeWidgetsBox.getVisibility() == View.VISIBLE && homeWidgetsBox.getChildCount() > 0;
     }
 }

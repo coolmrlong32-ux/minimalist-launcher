@@ -52,9 +52,6 @@ final class VectorGlyphView extends View {
     static final int IC_CLIPBOARD = 36;
     static final int IC_CALC = 37;
     static final int IC_GLOBE = 38;
-    static final int IC_MUSIC = 39;
-    static final int IC_APPS = 40;
-    static final int IC_WIDGET = 41;
 
     private int type;
     private final float dp;
@@ -94,11 +91,7 @@ final class VectorGlyphView extends View {
         float w = getWidth(), h = getHeight();
         float cx = w * 0.5f, cy = h * 0.5f;
         float u = Math.min(w, h) * 0.37f;
-        drawGlyph(c, type, cx, cy, u, dp, p, fillP, r, path);
-    }
 
-    static void drawGlyph(Canvas c, int type, float cx, float cy, float u, float dp,
-                          Paint p, Paint fillP, RectF r, Path path) {
         switch (type) {
             case IC_WALLPAPER:
             case IC_CARD:
@@ -249,15 +242,8 @@ final class VectorGlyphView extends View {
                 c.drawCircle(cx + u * 0.72f, cy, dr, fillP);
                 break;
             case IC_EDIT:
-                path.reset();
-                path.moveTo(cx - u * 0.78f, cy + u * 0.78f);
-                path.lineTo(cx - u * 0.66f, cy + u * 0.24f);
-                path.lineTo(cx + u * 0.34f, cy - u * 0.76f);
-                path.lineTo(cx + u * 0.76f, cy - u * 0.34f);
-                path.lineTo(cx - u * 0.24f, cy + u * 0.66f);
-                path.close();
-                c.drawPath(path, p);
-                c.drawLine(cx + u * 0.14f, cy + u * 0.78f, cx + u * 0.82f, cy + u * 0.78f, p);
+                c.drawLine(cx - u * 0.65f, cy + u * 0.65f, cx + u * 0.55f, cy - u * 0.55f, p);
+                c.drawLine(cx - u * 0.85f, cy + u * 0.85f, cx + u * 0.85f, cy + u * 0.85f, p);
                 break;
             case IC_INFO:
                 c.drawCircle(cx, cy, u * 0.92f, p);
@@ -349,28 +335,6 @@ final class VectorGlyphView extends View {
                 r.set(cx - u * 0.44f, cy - u * 0.92f, cx + u * 0.44f, cy + u * 0.92f);
                 c.drawOval(r, p);
                 c.drawLine(cx - u * 0.90f, cy, cx + u * 0.90f, cy, p);
-                break;
-            case IC_MUSIC:
-                c.drawCircle(cx - u * 0.42f, cy + u * 0.52f, u * 0.28f, p);
-                c.drawCircle(cx + u * 0.42f, cy + u * 0.34f, u * 0.28f, p);
-                c.drawLine(cx - u * 0.14f, cy + u * 0.52f, cx - u * 0.14f, cy - u * 0.68f, p);
-                c.drawLine(cx + u * 0.70f, cy + u * 0.34f, cx + u * 0.70f, cy - u * 0.85f, p);
-                c.drawLine(cx - u * 0.14f, cy - u * 0.68f, cx + u * 0.70f, cy - u * 0.85f, p);
-                break;
-            case IC_APPS:
-                float gap = u * 0.35f;
-                c.drawCircle(cx - gap, cy - gap, 1.45f * dp, fillP);
-                c.drawCircle(cx + gap, cy - gap, 1.45f * dp, fillP);
-                c.drawCircle(cx - gap, cy + gap, 1.45f * dp, fillP);
-                c.drawCircle(cx + gap, cy + gap, 1.45f * dp, fillP);
-                break;
-            case IC_WIDGET:
-                r.set(cx - u * 0.92f, cy - u * 0.85f, cx - u * 0.12f, cy - u * 0.05f);
-                c.drawRoundRect(r, 1.8f * dp, 1.8f * dp, p);
-                r.set(cx + u * 0.12f, cy - u * 0.85f, cx + u * 0.92f, cy + u * 0.22f);
-                c.drawRoundRect(r, 1.8f * dp, 1.8f * dp, p);
-                r.set(cx - u * 0.92f, cy + u * 0.20f, cx + u * 0.92f, cy + u * 0.85f);
-                c.drawRoundRect(r, 1.8f * dp, 1.8f * dp, p);
                 break;
             case IC_CLOSE:
             default:
