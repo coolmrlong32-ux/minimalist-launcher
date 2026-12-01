@@ -94,8 +94,6 @@ final class SettingsSheetController {
         void onCoinLeftChanged(boolean left);
         void showCoinActionPicker();
         void onBottomDockEnabledChanged(boolean on);
-        String getCurrentBottomDockTapName();
-        void showBottomDockTapPicker();
         void onPullLaunchChanged(boolean on);
         void onDoubleTapLockChanged(boolean on);
         void onInlineNotifChanged(boolean on);
@@ -160,7 +158,7 @@ final class SettingsSheetController {
 
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        String verName = "3.1.1";
+        String verName = "3.1.2";
         try {
             String vn = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             if (vn != null && !vn.isEmpty()) verName = vn;
@@ -537,15 +535,8 @@ final class SettingsSheetController {
                 prefs.getBoolean("double_tap_lock", true), host::onDoubleTapLockChanged);
 
         addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "底部滑动快速启动条", "上滑直呼系统原生后台，左右滑快启最近应用",
+        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "桌面空白区左右滑快启", "左滑从左侧、右滑从右侧调出最后退出的应用",
                 prefs.getBoolean("bottom_quick_dock_v310", true), host::onBottomDockEnabledChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SPARK, "底部滑条轻点动作", "切换打开系统原生后台或直接启动上一个应用",
-                host.getCurrentBottomDockTapName(), () -> {
-            dlg.dismiss();
-            host.showBottomDockTapPicker();
-        });
 
         addDivider(ctx, theme, dp, gGesture);
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_BELL, "首页内嵌未读通知", "在对应常用应用名称下方显示最新消息摘要",
