@@ -259,7 +259,6 @@ public class MainActivity extends Activity {
     private static final String K_COIN_TAP_ACTION = "coin_tap_action_v1";
     private static final String K_SEARCH_ENGINE = "search_engine_v1";
     private static final String K_BOTTOM_QUICK_DOCK = "bottom_quick_dock_v310";
-    private static final String K_BOTTOM_DOCK_TAP = "bottom_dock_tap_v310";
 
     private static final int REQ_EXPORT_JSON = 201;
     private static final int REQ_IMPORT_JSON = 202;
@@ -284,10 +283,6 @@ public class MainActivity extends Activity {
             "极速搜索（原生模式）",
             "唤醒小布语音助手",
             "隐藏悬浮按钮"
-    };
-    private static final String[] BOTTOM_DOCK_TAP_NAMES = {
-            "打开系统原生后台",
-            "直接启动上一个应用"
     };
     private static final String[] SEARCH_ENGINE_NAMES = {
             "必应 (Bing)",
@@ -345,7 +340,7 @@ public class MainActivity extends Activity {
     private StreamAdapter streamAdapter;
     private NiagaraWaveView rightWaveBar, leftGhostWaveBar;
     private NiagaraCoinButton coinButton;
-    private BottomQuickDockBar bottomQuickDockBar;
+    private EdgeQuickLaunchOverlay edgeQuickLaunchOverlay;
 
     private int currentTopInsetPx = 0;
     private int currentNavBottomPx = 0;
@@ -611,6 +606,8 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         isResumed = false;
+        edgeQuickSwiping = false;
+        if (edgeQuickLaunchOverlay != null) edgeQuickLaunchOverlay.cancelImmediately();
         if (popupController != null) popupController.dismiss(false);
         uiHandler.removeCallbacks(resumeRefreshTask);
         if (backdropView != null) backdropView.setScreenVisible(false);
@@ -997,42 +994,17 @@ public class MainActivity extends Activity {
         root.addView(coinButton, coinLp);
         coinButton.bringToFront();
 
-        // 5. ColorOS 17 底部流体滑条（上滑直呼系统原生后台，左右滑秒启最近/最后关闭应用）
-        bottomQuickDockBar = new BottomQuickDockBar(this);
-        bottomQuickDockBar.bindTheme(theme, typeface);
-        bottomQuickDockBar.setUserEnabled(prefs.getBoolean(K_BOTTOM_QUICK_DOCK, true));
-        bottomQuickDockBar.setCallback(new BottomQuickDockBar.Callback() {
-            @Override
-            public List<BottomQuickDockBar.QuickItem> onPrepareQuickQueue() {
-                return buildQuickLaunchItems();
-            }
-
-            @Override
-            public void onQuickLaunch(BottomQuickDockBar.QuickItem item) {
-                if (item != null && item.app != null) {
-                    launchApp(item.app, bottomQuickDockBar);
-                }
-            }
-
-            @Override
-            public void onOpenSystemRecents() {
-                openSystemRecentsOverview();
-            }
-
-            @Override
-            public void onTapPill() {
-                if (prefs.getInt(K_BOTTOM_DOCK_TAP, 0) == 1) {
-                    List<BottomQuickDockBar.QuickItem> q = buildQuickLaunchItems();
-                    if (!q.isEmpty()) {
-                        launchApp(q.get(0).app, bottomQuickDockBar);
-                        return;
-                    }
-                }
-                openSystemRecentsOverview();
+        // 5. 桌面空白区双向滑出快启浮层（零底部横杠：系统底条上推呼后台，桌面左/右滑分别从左/右侧调出最后退出应用）
+        edgeQuickLaunchOverlay = new EdgeQuickLaunchOverlay(this);
+        edgeQuickLaunchOverlay.bindTheme(theme, typeface, boldTypeface);
+        edgeQuickLaunchOverlay.setUserEnabled(prefs.getBoolean(K_BOTTOM_QUICK_DOCK, true));
+        edgeQuickLaunchOverlay.setCallback((item, sourceView, fromLeft) -> {
+            if (item != null && item.app != null) {
+                launchApp(item.app, sourceView);
             }
         });
-        root.addView(bottomQuickDockBar, new FrameLayout.LayoutParams(
-                dp(248), dp(96), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        root.addView(edgeQuickLaunchOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // API 30+ 120Hz 紧贴软键盘逐帧联动（WindowInsetsAnimation.Callback）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -1116,11 +1088,8 @@ public class MainActivity extends Activity {
             coinLp.leftMargin = coinOnLeft ? dp(22) : 0;
             coinLp.rightMargin = coinOnLeft ? 0 : dp(18);
             coinButton.setLayoutParams(coinLp);
-            if (bottomQuickDockBar != null && bottomQuickDockBar.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-                FrameLayout.LayoutParams dockLp = (FrameLayout.LayoutParams) bottomQuickDockBar.getLayoutParams();
-                dockLp.bottomMargin = navBottom + dp(4);
-                bottomQuickDockBar.setLayoutParams(dockLp);
-                bottomQuickDockBar.bringToFront();
+            if (edgeQuickLaunchOverlay != null) {
+                edgeQuickLaunchOverlay.updateInsets(topInset, navBottom);
             }
             coinButton.bringToFront();
             if (searchBarCard != null) searchBarCard.bringToFront();
@@ -1519,7 +1488,9 @@ public class MainActivity extends Activity {
         if (backdropView != null) backdropView.setSearchTransitionProgress(p);
         if (niagaraHeaderView != null) niagaraHeaderView.applySearchFadeProgress(p);
         if (coinButton != null) coinButton.applySearchTransition(p);
-        if (bottomQuickDockBar != null) bottomQuickDockBar.applySearchTransition(p);
+        if (p > 0.05f && edgeQuickLaunchOverlay != null && edgeQuickLaunchOverlay.isTracking()) {
+            edgeQuickLaunchOverlay.cancelImmediately();
+        }
         if (searchBarCard != null && searchBarCard.getVisibility() == View.VISIBLE) {
             searchBarCard.setAlpha(p);
             float baseLift = Build.VERSION.SDK_INT >= 30 ? -currentImeLiftPx : 0f;
@@ -1853,19 +1824,20 @@ public class MainActivity extends Activity {
                 System.currentTimeMillis());
     }
 
-    private List<BottomQuickDockBar.QuickItem> buildQuickLaunchItems() {
+    private List<EdgeQuickLaunchOverlay.QuickItem> buildQuickLaunchItems() {
         RecentAppsTracker.Snapshot snap = buildRecentSnapshot();
-        List<BottomQuickDockBar.QuickItem> out = new ArrayList<>();
+        List<EdgeQuickLaunchOverlay.QuickItem> out = new ArrayList<>();
         for (RecentAppsTracker.TaskRecord tr : snap.quickLaunchQueue) {
             AppEntry app = findAppByKey(tr.idKey);
             if (app != null) {
-                out.add(new BottomQuickDockBar.QuickItem(tr, app, getShapedIcon(app)));
+                out.add(new EdgeQuickLaunchOverlay.QuickItem(tr, app, getShapedIcon(app)));
             }
         }
         return out;
     }
 
     private void returnToHomeFavorites() {
+        if (edgeQuickLaunchOverlay != null) edgeQuickLaunchOverlay.cancelImmediately();
         if (popupController != null) popupController.dismiss(false);
         if (currentSheetDialog != null && currentSheetDialog.isShowing()) currentSheetDialog.dismiss();
         cooldownWaveBars();
@@ -2209,20 +2181,15 @@ public class MainActivity extends Activity {
             }
             @Override public void onPopupVisibilityChanged(boolean showing) {
                 if (showing) {
+                    if (edgeQuickLaunchOverlay != null) {
+                        edgeQuickLaunchOverlay.cancelImmediately();
+                    }
                     if (coinButton != null && coinButton.getVisibility() == View.VISIBLE) {
                         coinButton.animate().cancel();
                         coinButton.setClickable(false);
                         coinButton.animate().alpha(0f).scaleX(0.88f).scaleY(0.88f)
                                 .setDuration(110L).withLayer()
                                 .withEndAction(() -> coinButton.setVisibility(View.INVISIBLE))
-                                .start();
-                    }
-                    if (bottomQuickDockBar != null && bottomQuickDockBar.getVisibility() == View.VISIBLE) {
-                        bottomQuickDockBar.animate().cancel();
-                        bottomQuickDockBar.setClickable(false);
-                        bottomQuickDockBar.animate().alpha(0f)
-                                .setDuration(100L).withLayer()
-                                .withEndAction(() -> bottomQuickDockBar.setVisibility(View.INVISIBLE))
                                 .start();
                     }
                 } else {
@@ -2238,17 +2205,6 @@ public class MainActivity extends Activity {
                             coinButton.setScaleY(targetScale * 0.9f);
                             coinButton.animate().alpha(targetAlpha).scaleX(targetScale).scaleY(targetScale)
                                     .setDuration(150L).withLayer().start();
-                        }
-                    }
-                    if (bottomQuickDockBar != null) {
-                        bottomQuickDockBar.animate().cancel();
-                        bottomQuickDockBar.setClickable(true);
-                        bottomQuickDockBar.applySearchTransition(searchTransitionProgress);
-                        if (bottomQuickDockBar.getVisibility() == View.VISIBLE) {
-                            float targetAlpha = bottomQuickDockBar.getAlpha();
-                            bottomQuickDockBar.setAlpha(0f);
-                            bottomQuickDockBar.animate().alpha(targetAlpha)
-                                    .setDuration(140L).withLayer().start();
                         }
                     }
                 }
@@ -2334,11 +2290,29 @@ public class MainActivity extends Activity {
     private int touchSlopPx = 0;
     private boolean touchDownOnAppRow = false;
     private boolean touchDownInHeader = false;
-    private boolean touchInBottomDock = false;
+    private boolean touchDownInWaveEdge = false;
+    private boolean touchDownOnCoin = false;
+    private boolean edgeQuickSwiping = false;
+    private boolean edgeSwipeFromLeft = true;
 
     private boolean hasClearableNotification(AppEntry app) {
         if (app == null || app.component == null) return false;
         return NotificationHubService.hasClearableNotifications(app.component.getPackageName());
+    }
+
+    private void cancelChildrenAndStartEdgeSwipe(MotionEvent ev, boolean fromLeft, float absDx) {
+        edgeQuickSwiping = true;
+        edgeSwipeFromLeft = fromLeft;
+        swipedRowPos = -1;
+        swipedRowView = null;
+        if (streamListView != null) streamListView.requestDisallowInterceptTouchEvent(true);
+        MotionEvent cancel = MotionEvent.obtain(ev);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(cancel);
+        if (gestureDetector != null) gestureDetector.onTouchEvent(cancel);
+        cancel.recycle();
+        edgeQuickLaunchOverlay.beginSwipe(fromLeft, touchStartY, buildQuickLaunchItems());
+        edgeQuickLaunchOverlay.updateSwipe(absDx);
     }
 
     @Override
@@ -2347,17 +2321,28 @@ public class MainActivity extends Activity {
             return super.dispatchTouchEvent(ev);
         }
         int action = ev.getActionMasked();
-        if (touchInBottomDock && action != MotionEvent.ACTION_DOWN) {
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                touchInBottomDock = false;
+        if (edgeQuickSwiping && action != MotionEvent.ACTION_DOWN) {
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = ev.getRawX() - touchStartX;
+                float signedPull = edgeSwipeFromLeft ? -dx : dx;
+                if (edgeQuickLaunchOverlay != null) {
+                    edgeQuickLaunchOverlay.updateSwipe(Math.max(0f, signedPull));
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                edgeQuickSwiping = false;
+                if (edgeQuickLaunchOverlay != null) {
+                    edgeQuickLaunchOverlay.finishSwipe(action == MotionEvent.ACTION_UP);
+                }
             }
-            return super.dispatchTouchEvent(ev);
+            return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
             rightRowSwiping = false;
             rightSwipeThresholdTicked = false;
             leftSwipeThresholdTicked = false;
-            touchInBottomDock = false;
+            edgeQuickSwiping = false;
+            touchDownInWaveEdge = false;
+            touchDownOnCoin = false;
 
             rowSwiping = false;
             swipedRowPos = -1;
@@ -2366,12 +2351,6 @@ public class MainActivity extends Activity {
             touchDownInHeader = false;
             touchStartX = ev.getRawX();
             touchStartY = ev.getRawY();
-
-            // 落点位于底部流体滑条触发区时完全豁免桌面列表与全局手势拦截
-            if (bottomQuickDockBar != null && bottomQuickDockBar.isInTriggerZone(touchStartX, touchStartY)) {
-                touchInBottomDock = true;
-                return super.dispatchTouchEvent(ev);
-            }
 
             if (streamListView != null) {
                 int[] loc = new int[2];
@@ -2382,6 +2361,7 @@ public class MainActivity extends Activity {
                 int w = getWindow().getDecorView().getWidth();
                 int edgeGuard = (inAllAppsMode || searchActive) ? dp(48) : dp(38);
                 boolean inWaveEdge = (touchStartX > w - edgeGuard) || (touchStartX < edgeGuard);
+                touchDownInWaveEdge = inWaveEdge;
 
                 // 按在悬浮圆钮上时豁免列表拦截，确保点击与四向手势 100% 灵敏
                 if (coinButton != null && coinButton.getVisibility() == View.VISIBLE) {
@@ -2389,6 +2369,7 @@ public class MainActivity extends Activity {
                     coinButton.getLocationOnScreen(cLoc);
                     if (touchStartX >= cLoc[0] - dp(8) && touchStartX <= cLoc[0] + coinButton.getWidth() + dp(8)
                             && touchStartY >= cLoc[1] - dp(8) && touchStartY <= cLoc[1] + coinButton.getHeight() + dp(8)) {
+                        touchDownOnCoin = true;
                         return super.dispatchTouchEvent(ev);
                     }
                 }
@@ -2408,7 +2389,7 @@ public class MainActivity extends Activity {
                                 swipedRowView = child;
                                 touchDownOnAppRow = true;
 
-                                // 精确识别应用行右侧大片空白区为桌面空白，支持双击熄屏
+                                // 精确识别应用行右侧大片空白区为桌面空白，支持双击熄屏与空白区左右滑快启
                                 if (row.app != null && child instanceof ViewGroup) {
                                     ViewGroup vg = (ViewGroup) child;
                                     if (vg.getChildCount() > 0) {
@@ -2417,6 +2398,8 @@ public class MainActivity extends Activity {
                                         content.getLocationOnScreen(cLoc);
                                         if (touchStartX > cLoc[0] + content.getWidth() + dp(12)) {
                                             touchDownOnAppRow = false;
+                                            swipedRowPos = -1;
+                                            swipedRowView = null;
                                         }
                                     }
                                 }
@@ -2431,11 +2414,22 @@ public class MainActivity extends Activity {
             if (!(rowSwiping && !rightRowSwiping) && handleItemSwipeRight(swipedRowView, swipedRow, ev)) {
                 return true;
             }
-            // 2. 安全化左滑：仅当目标应用存在可清除未读通知时才响应，绝不误删常用应用
+            // 2. 安全化左滑：仅当目标应用存在可清除未读通知时才清除通知；否则在首页交由左侧快启浮层承接
             AppEntry targetApp = (swipedRow != null) ? swipedRow.app : null;
             boolean canLeftClear = targetApp != null && targetApp != virtualSettingsApp && hasClearableNotification(targetApp);
             float dx = ev.getRawX() - touchStartX;
             float dy = ev.getRawY() - touchStartY;
+            if (!rowSwiping && !canLeftClear && !inAllAppsMode && !searchActive && !isWaveScrubbing
+                    && !touchDownInWaveEdge && !touchDownOnCoin
+                    && action == MotionEvent.ACTION_MOVE
+                    && edgeQuickLaunchOverlay != null && edgeQuickLaunchOverlay.isUserEnabled()) {
+                if (touchSlopPx <= 0) touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
+                float minSwipe = Math.max(touchSlopPx, dp(14));
+                if (-dx > minSwipe && -dx > Math.abs(dy) * 1.35f) {
+                    cancelChildrenAndStartEdgeSwipe(ev, true, -dx);
+                    return true;
+                }
+            }
             if (!rowSwiping && canLeftClear && action == MotionEvent.ACTION_MOVE
                     && -dx > dp(20) && -dx > Math.abs(dy) * 2.0f) {
                 rowSwiping = true;
@@ -2476,6 +2470,19 @@ public class MainActivity extends Activity {
                     leftSwipeThresholdTicked = false;
                     swipedRowPos = -1;
                 }
+                return true;
+            }
+        } else if (!rowSwiping && !inAllAppsMode && !searchActive && !isWaveScrubbing
+                && !touchDownInWaveEdge && !touchDownOnCoin
+                && action == MotionEvent.ACTION_MOVE
+                && edgeQuickLaunchOverlay != null && edgeQuickLaunchOverlay.isUserEnabled()) {
+            // 桌面空白区双向横滑：左滑从左侧滑出最后退出应用，右滑从右侧滑出最后退出应用
+            float dx = ev.getRawX() - touchStartX;
+            float dy = ev.getRawY() - touchStartY;
+            if (touchSlopPx <= 0) touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
+            float minSwipe = Math.max(touchSlopPx, dp(14));
+            if (Math.abs(dx) > minSwipe && Math.abs(dx) > Math.abs(dy) * 1.35f) {
+                cancelChildrenAndStartEdgeSwipe(ev, dx < 0f, Math.abs(dx));
                 return true;
             }
         }
@@ -4792,16 +4799,9 @@ public class MainActivity extends Activity {
             }
             @Override public void onBottomDockEnabledChanged(boolean on) {
                 prefs.edit().putBoolean(K_BOTTOM_QUICK_DOCK, on).apply();
-                if (bottomQuickDockBar != null) {
-                    bottomQuickDockBar.setUserEnabled(on);
+                if (edgeQuickLaunchOverlay != null) {
+                    edgeQuickLaunchOverlay.setUserEnabled(on);
                 }
-            }
-            @Override public String getCurrentBottomDockTapName() {
-                int idx = Math.max(0, Math.min(BOTTOM_DOCK_TAP_NAMES.length - 1, prefs.getInt(K_BOTTOM_DOCK_TAP, 0)));
-                return idx == 0 ? "系统后台" : "启上个应用";
-            }
-            @Override public void showBottomDockTapPicker() {
-                showBottomDockTapPickerDialog();
             }
             @Override public void onPullLaunchChanged(boolean on) {
                 prefs.edit().putBoolean(K_PULL_LAUNCH, on).apply();
@@ -5023,14 +5023,6 @@ public class MainActivity extends Activity {
             prefs.edit().putInt(K_COIN_TAP_ACTION, idx).apply();
             applyCoinButtonConfig();
             Toast.makeText(MainActivity.this, "已设为：" + COIN_ACTIONS[idx], Toast.LENGTH_SHORT).show();
-        });
-    }
-
-    private void showBottomDockTapPickerDialog() {
-        int cur = Math.max(0, Math.min(BOTTOM_DOCK_TAP_NAMES.length - 1, prefs.getInt(K_BOTTOM_DOCK_TAP, 0)));
-        showSingleChoiceDialog("底部滑条轻点动作", BOTTOM_DOCK_TAP_NAMES, cur, idx -> {
-            prefs.edit().putInt(K_BOTTOM_DOCK_TAP, idx).apply();
-            Toast.makeText(MainActivity.this, "轻点动作已设为：" + BOTTOM_DOCK_TAP_NAMES[idx], Toast.LENGTH_SHORT).show();
         });
     }
 

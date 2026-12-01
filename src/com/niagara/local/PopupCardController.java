@@ -435,6 +435,7 @@ final class PopupCardController {
 
         LinearLayout row1 = new LinearLayout(act);
         row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setGravity(Gravity.CENTER_VERTICAL);
         row1.addView(makeToolCell(VectorGlyphView.IC_EDIT, "重命名", theme.textPrimary, () -> {
             dismiss(false);
             host.openRenameApp(app);
@@ -447,10 +448,12 @@ final class PopupCardController {
             dismiss(false);
             host.openAddAppToFolder(app);
         }));
-        panel.addView(row1);
+        panel.addView(row1, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout row2 = new LinearLayout(act);
         row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         r2lp.topMargin = dp(4);
@@ -486,6 +489,7 @@ final class PopupCardController {
 
         LinearLayout row = new LinearLayout(act);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         row.addView(makeToolCell(VectorGlyphView.IC_EDIT, "重命名", theme.textPrimary, () -> {
             dismiss(false);
             host.openRenameFolder(folderIdx);
@@ -518,7 +522,8 @@ final class PopupCardController {
             dismiss(true);
             host.deleteFolder(folderIdx);
         }));
-        panel.addView(row);
+        panel.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return panel;
     }
 
@@ -541,17 +546,23 @@ final class PopupCardController {
         Activity act = host.getActivity();
         LinearLayout cell = new LinearLayout(act);
         cell.setOrientation(LinearLayout.VERTICAL);
-        cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        cell.setPadding(dp(2), dp(4), dp(2), dp(4));
+        cell.setGravity(Gravity.CENTER);
+        cell.setPadding(dp(2), dp(5), dp(2), dp(5));
 
         VectorGlyphView gv = new VectorGlyphView(act, glyphType, color, host.getDp());
-        cell.addView(gv, new LinearLayout.LayoutParams(dp(17), dp(17)));
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(dp(17), dp(17));
+        glp.gravity = Gravity.CENTER_HORIZONTAL;
+        cell.addView(gv, glp);
 
         TextView tv = makeText(label, 10.4f, color, false);
         tv.setSingleLine(true);
         tv.setEllipsize(TextUtils.TruncateAt.END);
-        tv.setPadding(0, dp(3), 0, 0);
-        cell.addView(tv);
+        tv.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.gravity = Gravity.CENTER_HORIZONTAL;
+        tlp.topMargin = dp(4);
+        cell.addView(tv, tlp);
 
         cell.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (onClick != null) {

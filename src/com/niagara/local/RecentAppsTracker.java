@@ -26,7 +26,7 @@ import java.util.Set;
  *   实现后台零唤醒、零耗电、精准追踪跨应用切换后的真实最近顺序；
  * - 同步输出两份有序队列：
  *   1) activeStack：过滤已划掉项的活跃最近应用队列（支持锁定状态保留）；
- *   2) quickLaunchQueue：供底部流体滑条（BottomQuickDockBar）快速启动，第 0 位严格优先命中「最后关闭 / 刚离开」应用。
+ *   2) quickLaunchQueue：供桌面空白区双向横滑浮层（EdgeQuickLaunchOverlay）快速启动，第 0 位严格优先命中「最后退出 / 刚离开」应用。
  */
 final class RecentAppsTracker {
 
