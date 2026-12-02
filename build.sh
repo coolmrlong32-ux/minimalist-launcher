@@ -15,7 +15,7 @@ if [ ! -f "$AJ" ]; then
 fi
 
 VERSION_NAME=$(grep -oP 'android:versionName="\K[^"]+' AndroidManifest.xml | head -n 1)
-VERSION_NAME="${VERSION_NAME:-3.2.0}"
+VERSION_NAME="${VERSION_NAME:-3.2.1}"
 
 build_variant() {
     local PKG="$1"

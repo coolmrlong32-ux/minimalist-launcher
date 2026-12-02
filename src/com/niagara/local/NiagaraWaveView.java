@@ -111,8 +111,8 @@ final class NiagaraWaveView extends View {
     private Typeface boldTypeface = Typeface.DEFAULT_BOLD;
     private String[] symbolStrings = new String[]{"★"};
 
-    private static final OvershootInterpolator ENGAGE_INTERP = new OvershootInterpolator(1.06f);
-    private static final PathInterpolator REBOUND_INTERP = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
+    private final OvershootInterpolator engageInterp = new OvershootInterpolator(1.06f);
+    private final PathInterpolator reboundInterp = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
 
     private final Runnable resetExclusionTask = new Runnable() {
         @Override
@@ -259,7 +259,11 @@ final class NiagaraWaveView extends View {
         invalidate();
     }
 
-    private float railWidth() { return 46f * dp; }
+    boolean isScrubbing() {
+        return waveEngaged || scrubActive;
+    }
+
+    private float railWidth() { return silentAtRest ? (18f * dp) : (42f * dp); }
     private float pullThreshold() { return 84f * dp; }
 
     private float slotHeight() {
@@ -684,7 +688,7 @@ final class NiagaraWaveView extends View {
         if (releaseAnim != null) releaseAnim.cancel();
         releaseAnim = ValueAnimator.ofFloat(waveStrength, target);
         releaseAnim.setDuration(target > 0f ? 165 : 260);
-        releaseAnim.setInterpolator(target > 0f ? ENGAGE_INTERP : REBOUND_INTERP);
+        releaseAnim.setInterpolator(target > 0f ? engageInterp : reboundInterp);
         releaseAnim.addUpdateListener(va -> {
             waveStrength = (float) va.getAnimatedValue();
             if (waveStrength <= 0.01f && target == 0f) {

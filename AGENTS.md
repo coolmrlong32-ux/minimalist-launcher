@@ -1,8 +1,8 @@
-# 极简桌面 (Minimalist Launcher · v3.2.0) — AI Agent 开发与构建规范
+# 极简桌面 (Minimalist Launcher · v3.2.1) — AI Agent 开发与构建规范
 
 ## 1. 项目概览
 - **仓库名称**: `极简桌面`
-- **当前版本**: `v3.2.0` (`versionCode: 320`，基于 `v3.1.2` 全方位深度优化升级，完整保留全部历史 Release)
+- **当前版本**: `v3.2.1` (`versionCode: 321`，在 `v3.2.0` 基础上加固启动兼容性、左边缘零遮挡与四级应用启动兜底链，完整保留全部历史 Release)
 - **技术栈**: 纯原生 Android Java (JDK 17 编译目标 `--release 8`，`minSdkVersion 26`，`targetSdkVersion 34`)，**无 Gradle 依赖**，直接通过 Android Build Tools (`aapt` + `javac` + `d8` + `zipalign` + `apksigner`) 毫秒级打包。
 - **核心设计哲学**: 极简零冗余、单手拇指人体工学、120Hz 原生丝滑交互、零底部冗余横杠与零横滑浮层干扰（100% 专注系统原生后台与一键系统多任务操作）、首页媒体控制条零空窗稳定直达与多级播控兜底、顺应潮汐引擎「记忆后台」的后台零唤醒架构。
 

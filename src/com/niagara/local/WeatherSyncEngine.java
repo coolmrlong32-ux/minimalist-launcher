@@ -334,7 +334,7 @@ final class WeatherSyncEngine {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
-            conn.setRequestProperty("User-Agent", "MinimalistLauncher/3.2.0");
+            conn.setRequestProperty("User-Agent", "MinimalistLauncher/3.2.1");
             if (conn.getResponseCode() != 200) return "";
             StringBuilder sb = new StringBuilder();
             try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"))) {

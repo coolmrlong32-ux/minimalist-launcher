@@ -69,13 +69,17 @@ final class LauncherPrefsStore {
     }
 
     void refreshScalars() {
-        showIcons = prefs.getBoolean(K_SHOW_ICONS, true);
-        favCards = prefs.getBoolean(K_FAV_CARDS, false);
-        inlineNotif = prefs.getBoolean(K_INLINE_NOTIF, true);
-        rowDensity = prefs.getInt(K_ROW_DENSITY, 1);
-        iconShape = prefs.getInt(K_ICON_SHAPE, 0);
-        String pk = prefs.getString(K_ICON_PACK, "");
-        iconPackPkg = pk != null ? pk : "";
+        try { showIcons = prefs.getBoolean(K_SHOW_ICONS, true); } catch (Throwable ignored) { showIcons = true; }
+        try { favCards = prefs.getBoolean(K_FAV_CARDS, false); } catch (Throwable ignored) { favCards = false; }
+        try { inlineNotif = prefs.getBoolean(K_INLINE_NOTIF, true); } catch (Throwable ignored) { inlineNotif = true; }
+        try { rowDensity = prefs.getInt(K_ROW_DENSITY, 1); } catch (Throwable ignored) { rowDensity = 1; }
+        try { iconShape = prefs.getInt(K_ICON_SHAPE, 0); } catch (Throwable ignored) { iconShape = 0; }
+        try {
+            String pk = prefs.getString(K_ICON_PACK, "");
+            iconPackPkg = pk != null ? pk : "";
+        } catch (Throwable ignored) {
+            iconPackPkg = "";
+        }
     }
 
     void invalidateAll() {
@@ -370,7 +374,7 @@ final class LauncherPrefsStore {
     static String encodeBackupJson(Map<String, ?> allPrefs) throws Exception {
         JSONObject root = new JSONObject();
         root.put("launcher", "NiagaraLocal");
-        root.put("version", 320);
+        root.put("version", 321);
         JSONObject pObj = new JSONObject();
         if (allPrefs != null) {
             for (Map.Entry<String, ?> entry : allPrefs.entrySet()) {

@@ -83,7 +83,7 @@ final class PopupCardController {
         void onPopupVisibilityChanged(boolean showing);
     }
 
-    private static final android.view.animation.PathInterpolator POPUP_EASE =
+    private final android.view.animation.PathInterpolator popupEase =
             new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f);
 
     private final Host host;
@@ -979,7 +979,7 @@ final class PopupCardController {
         scrim.setAlpha(0f);
         scrim.animate().alpha(1f).setDuration(145).withLayer().start();
         card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(185)
-                .setInterpolator(POPUP_EASE)
+                .setInterpolator(popupEase)
                 .withLayer().start();
     }
 }
