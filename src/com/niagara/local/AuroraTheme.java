@@ -356,6 +356,13 @@ final class AuroraTheme {
         return g;
     }
 
+    static int paletteOrbCheckColor(int presetIdx, boolean isLightUi) {
+        AuroraTheme p = PRESETS[Math.max(0, Math.min(PRESETS.length - 1, presetIdx))];
+        int[] orbs = isLightUi ? p.auroraOrbs : p.nightOrbs;
+        int sample = orbs != null && orbs.length > 0 ? orbs[0] : (isLightUi ? p.baseBg : p.nightBaseBg);
+        return isColorBright(sample) ? 0xFF141824 : 0xFFFFFFFF;
+    }
+
     static boolean isColorBright(int c) {
         int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
         return (r * 0.299 + g * 0.587 + b * 0.114) > 135;

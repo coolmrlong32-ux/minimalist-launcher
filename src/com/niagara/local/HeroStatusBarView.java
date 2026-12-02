@@ -65,7 +65,6 @@ final class HeroStatusBarView extends LinearLayout {
     };
     private static final float GAP_DP = 8f;
 
-    private String lastWeatherRaw = "";
     private boolean fullMode = false;
     private boolean smartBatteryOnly = true;
     private int lastBatteryPct = 80;
@@ -231,7 +230,6 @@ final class HeroStatusBarView extends LinearLayout {
     }
 
     void updateWeather(String rawSummary) {
-        lastWeatherRaw = rawSummary == null ? "" : rawSummary;
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
         boolean isDay = (hour >= 6 && hour < 18);
 

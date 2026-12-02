@@ -147,6 +147,7 @@ public class MainActivity extends Activity {
         String fullPy;
         String iniPy;
         String t9Digits;
+        String t9Full = "";
         ComponentName component;
         UserHandle user;
         long userSerial;
@@ -218,6 +219,8 @@ public class MainActivity extends Activity {
     // 完整字母序列（开启自适应字母导轨时按已安装应用动态精简）
     private static final String WAVE_SYMBOLS = "★ABCDEFGHIJKLMNOPQRSTUVWXYZ#";
     private static final String PREF_FILE = "niagara_local";
+    private static final PathInterpolator FLUID_EASE = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
+    private static final PathInterpolator SEARCH_EASE = new PathInterpolator(0.25f, 0.1f, 0.25f, 1.0f);
 
     // 配置键
     private static final String K_FAVS = "favs";
@@ -258,7 +261,6 @@ public class MainActivity extends Activity {
     private static final String K_ONE_HAND_GRAVITY = "one_hand_gravity_v1";
     private static final String K_COIN_TAP_ACTION = "coin_tap_action_v1";
     private static final String K_SEARCH_ENGINE = "search_engine_v1";
-    private static final String K_BOTTOM_QUICK_DOCK = "bottom_quick_dock_v310";
 
     private static final int REQ_EXPORT_JSON = 201;
     private static final int REQ_IMPORT_JSON = 202;
@@ -302,9 +304,12 @@ public class MainActivity extends Activity {
 
     static volatile boolean hasWindowFocusNow = false;
 
+    private final Object lifecycleToken = new Object();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final SimpleDateFormat headerDateFmt = new SimpleDateFormat("M月d日 EEE", Locale.CHINESE);
     private final List<AppEntry> allApps = new ArrayList<>();
     private final Map<String, AppEntry> allAppsByKey = new HashMap<>();
+    private final Map<String, AppEntry> allAppsByPkg = new HashMap<>();
     private final List<ShortcutSearchEntry> cachedShortcuts = new ArrayList<>();
     private final List<StreamRow> streamRows = new ArrayList<>();
     private final Map<Character, Integer> letterRowIndex = new HashMap<>();
@@ -316,6 +321,8 @@ public class MainActivity extends Activity {
     private volatile Map<String, Long> cachedUsageRecentsByPkg = Collections.emptyMap();
 
     private SharedPreferences prefs;
+    private LauncherPrefsStore prefsStore;
+    private IconShaper iconShaper;
     private LauncherApps launcherApps;
     private UserManager userManager;
     private WidgetHostHelper widgetHelper;
@@ -329,6 +336,7 @@ public class MainActivity extends Activity {
 
     // 视图组件
     private FrameLayout workspaceRoot;
+    private FrameLayout blurSceneContainer;
     private AuroraBackdropView backdropView;
     private LinearLayout workspaceMainColumn;
     private FrameLayout headerHolder;
@@ -340,17 +348,13 @@ public class MainActivity extends Activity {
     private StreamAdapter streamAdapter;
     private NiagaraWaveView rightWaveBar, leftGhostWaveBar;
     private NiagaraCoinButton coinButton;
-    private EdgeQuickLaunchOverlay edgeQuickLaunchOverlay;
 
     private int currentTopInsetPx = 0;
     private int currentNavBottomPx = 0;
     private int currentImeBottomPx = 0;
     private float currentImeLiftPx = 0f;
     private boolean imeAnimating = false;
-    private final Map<String, Drawable> folderIconCache = new HashMap<>();
-    private JSONArray cachedFoldersArray = null;
-    private Map<String, String> customIconsCache = null;
-    private Map<String, List<String>> appPopupsCache = null;
+    private boolean suppressSearchTextChange = false;
     private List<String> lastSurfacedKeys = Collections.emptyList();
 
     private GestureDetector gestureDetector;
@@ -401,10 +405,11 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREF_FILE, MODE_PRIVATE);
+        prefsStore = new LauncherPrefsStore(prefs);
+        iconShaper = new IconShaper(this, prefsStore, ICON_SHAPES.length);
         launcherApps = (LauncherApps) getSystemService(LAUNCHER_APPS_SERVICE);
         userManager = (UserManager) getSystemService(USER_SERVICE);
         widgetHelper = new WidgetHostHelper(this);
-        IconPackManager.loadPack(this, prefs.getString(K_ICON_PACK, ""));
         dpUnit = getResources().getDisplayMetrics().density;
 
         // ColorOS 17 一次性平滑迁移：默认切入智能记忆模式，释放冗余前台服务槽位
@@ -419,17 +424,30 @@ public class MainActivity extends Activity {
         refreshHeroStatusWidgets();
         refreshHomeWidgets();
 
-        readDiskAppCache();
+        // 图标包解析与磁盘缓存恢复全量移出 onCreate() 主线程
+        final String activePackPkg = prefsStore.getIconPackPkg();
+        if (!activePackPkg.isEmpty()) {
+            AppExecutors.getInstance().diskIO().execute(() -> {
+                IconPackManager.loadPack(getApplicationContext(), activePackPkg);
+                uiHandler.post(() -> {
+                    if (!isFinishing() && !isDestroyed() && streamAdapter != null) {
+                        iconShaper.clearFolderIconCache();
+                        streamAdapter.notifyDataSetChanged();
+                    }
+                });
+            });
+        }
+        readDiskAppCacheAsync();
         loadInstalledAppsAsync();
         launcherApps.registerCallback(pkgChangeCallback, uiHandler);
 
-        NotificationHubService.uiCallback = () -> {
+        NotificationHubService.registerUiCallback(lifecycleToken, () -> {
             if (!isStarted) return;
             uiHandler.removeCallbacks(refreshNotificationsTask);
             long sinceResume = SystemClock.uptimeMillis() - lastResumeUptime;
             long delay = (isResumed && sinceResume < 520L) ? (540L - sinceResume) : 200L;
             uiHandler.postDelayed(refreshNotificationsTask, delay);
-        };
+        });
 
         gestureDetector = new GestureDetector(this, screenGestureListener);
         registerAndroid13BackCallback();
@@ -470,7 +488,7 @@ public class MainActivity extends Activity {
             streamAdapter.notifyDataSetChanged();
         }
         refreshWeatherPill();
-        if (isResumed) bindActiveMediaSession();
+        if (isResumed) bindActiveMediaSessionAsync();
     };
 
     @Override
@@ -486,7 +504,6 @@ public class MainActivity extends Activity {
             savedUiNightMode = newNight;
             AuroraBackdropView.syncDayNightWallpaperIfNeeded(this, prefs);
             KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-            // 仅在非锁屏状态下响应白昼/暗夜切换重建，避免干扰系统解锁动画
             if (hasWindowFocusNow && (km == null || !km.isKeyguardLocked())) {
                 recreate();
             }
@@ -536,7 +553,7 @@ public class MainActivity extends Activity {
                         WeatherSyncEngine.fetchWeatherAsync(MainActivity.this, false, s -> refreshWeatherPill());
                     }
                     refreshCalendarAgenda();
-                    bindActiveMediaSession();
+                    bindActiveMediaSessionAsync();
                 });
             });
             return false;
@@ -547,7 +564,7 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         isStarted = true;
-        NotificationHubService.setLauncherVisible(true);
+        NotificationHubService.setLauncherVisible(lifecycleToken, true);
         registerDateChangeReceiver();
 
         int todayDoy = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
@@ -561,7 +578,8 @@ public class MainActivity extends Activity {
             pendingReloadApps = false;
             loadInstalledAppsAsync();
         }
-        // 前台按需单次同步跨应用最近使用事件（零后台轮询），确保底部滑动立刻命中真实最后离开应用
+        // 立即异步绑定媒体会话（告别 900ms 延迟空窗）并前台增量同步最近使用事件
+        bindActiveMediaSessionAsync();
         refreshUsageRecentsAsync(null);
         if (widgetHelper != null) widgetHelper.startListeningSafe();
     }
@@ -570,7 +588,7 @@ public class MainActivity extends Activity {
     protected void onStop() {
         super.onStop();
         isStarted = false;
-        NotificationHubService.setLauncherVisible(false);
+        NotificationHubService.setLauncherVisible(lifecycleToken, false);
         unregisterDateChangeReceiver();
         detachMediaSessionListeners();
         if (reloadTaskScheduled) {
@@ -598,6 +616,10 @@ public class MainActivity extends Activity {
             KeepAliveService.startServiceSafely(this);
         }
 
+        // 返回桌面立即绑定媒体会话并刷新太阳经纬度缓存，零延迟、零主线程 IPC
+        bindActiveMediaSessionAsync();
+        WeatherSyncEngine.refreshSolarLocationAsync(this);
+
         uiHandler.removeCallbacks(resumeRefreshTask);
         uiHandler.postDelayed(resumeRefreshTask, 900L);
     }
@@ -606,24 +628,20 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         isResumed = false;
-        edgeQuickSwiping = false;
-        if (edgeQuickLaunchOverlay != null) edgeQuickLaunchOverlay.cancelImmediately();
         if (popupController != null) popupController.dismiss(false);
         uiHandler.removeCallbacks(resumeRefreshTask);
         if (backdropView != null) backdropView.setScreenVisible(false);
         uiHandler.removeCallbacks(mediaProgressTicker);
         uiHandler.removeCallbacks(refreshNotificationsTask);
         uiHandler.removeCallbacks(clearHighlightTask);
+        uiHandler.removeCallbacks(debouncedLazyIconRefresh);
     }
 
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
-            folderIconCache.clear();
-            if (!isResumed && niagaraHeaderView != null) {
-                niagaraHeaderView.clearTransientMediaArt();
-            }
+            if (iconShaper != null) iconShaper.clearFolderIconCache();
             if (theme != null && theme.useSystemWallpaper && backdropView != null) {
                 backdropView.releaseSceneBitmap();
             }
@@ -636,7 +654,10 @@ public class MainActivity extends Activity {
     @Override
     public void onLowMemory() {
         super.onLowMemory();
-        folderIconCache.clear();
+        if (iconShaper != null) {
+            iconShaper.clearFolderIconCache();
+            iconShaper.releaseMaskCache();
+        }
         trimNonHomeCaches();
     }
 
@@ -645,7 +666,7 @@ public class MainActivity extends Activity {
             backdropView.releaseSceneBitmap();
         }
         try {
-            Set<String> keepKeys = new HashSet<>(getStringList(K_FAVS));
+            Set<String> keepKeys = new HashSet<>(prefsStore.getFavs());
             JSONArray folders = getFoldersArray();
             for (int i = 0; i < folders.length(); i++) {
                 JSONObject fo = folders.optJSONObject(i);
@@ -657,8 +678,11 @@ public class MainActivity extends Activity {
                 }
             }
             for (AppEntry a : allApps) {
-                if (a != null && a.shapedIcon != null && !keepKeys.contains(a.idKey)) {
+                if (a != null && !keepKeys.contains(a.idKey)) {
                     a.shapedIcon = null;
+                    if (!a.isShortcut) {
+                        a.rawIcon = null;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
@@ -668,11 +692,12 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         isStarted = false;
-        NotificationHubService.setLauncherVisible(false);
+        NotificationHubService.setLauncherVisible(lifecycleToken, false);
+        NotificationHubService.unregisterUiCallback(lifecycleToken);
         unregisterDateChangeReceiver();
         try { launcherApps.unregisterCallback(pkgChangeCallback); } catch (Throwable ignored) {}
         detachMediaSessionListeners();
-        NotificationHubService.uiCallback = null;
+        if (iconShaper != null) iconShaper.releaseMaskCache();
         uiHandler.removeCallbacksAndMessages(null);
         if (currentSheetDialog != null && currentSheetDialog.isShowing()) currentSheetDialog.dismiss();
     }
@@ -685,7 +710,6 @@ public class MainActivity extends Activity {
                 || (currentSheetDialog != null && currentSheetDialog.isShowing())) {
             returnToHomeFavorites();
         } else {
-            // 原本就在首页常用列表：0 运算，0 重建，保证系统窗口回弹动画 120Hz 丝滑！
             if (streamListView != null && streamListView.getFirstVisiblePosition() > 0) {
                 stopListFlingAndResetTop();
             }
@@ -736,19 +760,37 @@ public class MainActivity extends Activity {
         boldTypeface = Typeface.create(typeface, Typeface.BOLD);
         textScale = prefs.getFloat(K_TEXT_SCALE, 1.0f);
 
-        int sysFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-        if (theme.isLight) {
-            sysFlags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        Window win = getWindow();
+        if (Build.VERSION.SDK_INT >= 29) {
+            win.setNavigationBarContrastEnforced(false);
+            win.setStatusBarContrastEnforced(false);
         }
-        getWindow().getDecorView().setSystemUiVisibility(sysFlags);
-        if (theme.useSystemWallpaper) {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-            getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        win.setStatusBarColor(Color.TRANSPARENT);
+        win.setNavigationBarColor(Color.TRANSPARENT);
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            win.setDecorFitsSystemWindows(false);
+            android.view.WindowInsetsController wic = win.getInsetsController();
+            if (wic != null) {
+                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                wic.setSystemBarsAppearance(theme.isLight ? mask : 0, mask);
+            }
         } else {
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-            getWindow().setBackgroundDrawable(new ColorDrawable(theme.baseBg));
+            int sysFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (theme.isLight) {
+                sysFlags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            win.getDecorView().setSystemUiVisibility(sysFlags);
+        }
+        if (theme.useSystemWallpaper) {
+            win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        } else {
+            win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
+            win.setBackgroundDrawable(new ColorDrawable(theme.baseBg));
         }
         requestHighestRefreshRate();
         cachedFavCardNormal = theme.favRowSurface(dpUnit, false);
@@ -772,10 +814,14 @@ public class MainActivity extends Activity {
         final FrameLayout root = new FrameLayout(this);
         workspaceRoot = root;
 
+        // 单一背景模糊场景容器：Popup 展开时仅需 1 次 RenderEffect GPU 模糊而非 4 次
+        blurSceneContainer = new FrameLayout(this);
+        blurSceneContainer.setClipChildren(false);
+
         // 1. 底层：日出/日落护眼柔光壁纸画布（单次绘制零重影）
         backdropView = new AuroraBackdropView(this);
         backdropView.configure(theme, prefs.getInt(K_DIM_PCT, 0), prefs.getBoolean(K_FLOW_ANIM, true));
-        root.addView(backdropView, new FrameLayout.LayoutParams(
+        blurSceneContainer.addView(backdropView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // 2. 主纵向一体流容器（Unified Stream：顶部状态栏下方裁切，左右不裁切以承接波浪微推）
@@ -875,7 +921,7 @@ public class MainActivity extends Activity {
         mainColumn.addView(streamListView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        root.addView(mainColumn, new FrameLayout.LayoutParams(
+        blurSceneContainer.addView(mainColumn, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // 3. 左右双侧流体字母波浪导轨（自适应字母 + 静默圆点 + 无圆球纯字母涌出 + 左边缘静止零抢系统返回）
@@ -938,10 +984,13 @@ public class MainActivity extends Activity {
         leftGhostWaveBar.setListener(waveListener);
         setupWaveListCoupling();
 
-        root.addView(rightWaveBar, new FrameLayout.LayoutParams(
+        blurSceneContainer.addView(rightWaveBar, new FrameLayout.LayoutParams(
                 dp(210), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END));
-        root.addView(leftGhostWaveBar, new FrameLayout.LayoutParams(
+        blurSceneContainer.addView(leftGhostWaveBar, new FrameLayout.LayoutParams(
                 dp(210), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
+
+        root.addView(blurSceneContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // 3.5 贴底悬浮搜索栏（紧贴软键盘上方，拇指零伸展直达）
         final FrameLayout.LayoutParams searchCardLp = new FrameLayout.LayoutParams(
@@ -951,7 +1000,7 @@ public class MainActivity extends Activity {
         searchCardLp.bottomMargin = dp(12);
         root.addView(searchBarCard, searchCardLp);
 
-        // 4. 右下角 Niagara 灵动悬浮按钮（平滑形变淡出联动搜索）
+        // 4. 右下角 Niagara 灵动悬浮按钮（平滑形变淡出联动搜索与系统多任务）
         coinButton = new NiagaraCoinButton(this);
         coinButton.bindTheme(theme);
         applyCoinButtonConfig();
@@ -993,18 +1042,6 @@ public class MainActivity extends Activity {
                 Gravity.BOTTOM | (prefs.getBoolean(K_COIN_LEFT, false) ? Gravity.START : Gravity.END));
         root.addView(coinButton, coinLp);
         coinButton.bringToFront();
-
-        // 5. 桌面空白区双向滑出快启浮层（零底部横杠：系统底条上推呼后台，桌面左/右滑分别从左/右侧调出最后退出应用）
-        edgeQuickLaunchOverlay = new EdgeQuickLaunchOverlay(this);
-        edgeQuickLaunchOverlay.bindTheme(theme, typeface, boldTypeface);
-        edgeQuickLaunchOverlay.setUserEnabled(prefs.getBoolean(K_BOTTOM_QUICK_DOCK, true));
-        edgeQuickLaunchOverlay.setCallback((item, sourceView, fromLeft) -> {
-            if (item != null && item.app != null) {
-                launchApp(item.app, sourceView);
-            }
-        });
-        root.addView(edgeQuickLaunchOverlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // API 30+ 120Hz 紧贴软键盘逐帧联动（WindowInsetsAnimation.Callback）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -1071,7 +1108,6 @@ public class MainActivity extends Activity {
                 currentImeLiftPx = Math.max(0f, currentImeBottomPx - currentNavBottomPx);
             }
 
-            // 仅在顶部留出状态栏安全区并由 mainColumn 裁切，左右保持全屏宽度避免波浪左推时裁切图标
             mainColumn.setPadding(0, topInset + dp(4), 0, 0);
             applySearchBarInsets();
             applyOneHandedListPadding();
@@ -1088,9 +1124,6 @@ public class MainActivity extends Activity {
             coinLp.leftMargin = coinOnLeft ? dp(22) : 0;
             coinLp.rightMargin = coinOnLeft ? 0 : dp(18);
             coinButton.setLayoutParams(coinLp);
-            if (edgeQuickLaunchOverlay != null) {
-                edgeQuickLaunchOverlay.updateInsets(topInset, navBottom);
-            }
             coinButton.bringToFront();
             if (searchBarCard != null) searchBarCard.bringToFront();
             return insets;
@@ -1135,7 +1168,9 @@ public class MainActivity extends Activity {
         }
         if (searchActive) {
             searchActive = false;
+            suppressSearchTextChange = true;
             searchInput.setText("");
+            suppressSearchTextChange = false;
             searchBarCard.setVisibility(View.GONE);
             searchTransitionTargetOn = false;
             searchTransitionProgress = 0f;
@@ -1164,8 +1199,8 @@ public class MainActivity extends Activity {
                     streamListView.post(() -> streamListView.setSelectionFromTop(targetAdapterPos, targetOffset));
                 }
             }
+            hideSoftKeyboard();
         }
-        hideSoftKeyboard();
     }
 
     // ---------- 边缘波浪导轨 ↔ 主列表物理联动（左锚点缩放 + 安全区内微推，零左边界裁切） ----------
@@ -1238,12 +1273,8 @@ public class MainActivity extends Activity {
     }
 
     private View findRowIconView(View itemView) {
-        if ("app_row_v2".equals(itemView.getTag()) && itemView instanceof ViewGroup) {
-            View card = ((ViewGroup) itemView).getChildAt(0);
-            if (card instanceof ViewGroup && ((ViewGroup) card).getChildCount() > 0) {
-                View icon = ((ViewGroup) card).getChildAt(0);
-                if (icon instanceof ImageView) return icon;
-            }
+        if (itemView != null && itemView.getTag() instanceof AppRowHolder) {
+            return ((AppRowHolder) itemView.getTag()).iconView;
         }
         return null;
     }
@@ -1282,7 +1313,7 @@ public class MainActivity extends Activity {
 
         final ValueAnimator anim = ValueAnimator.ofFloat(1f, 0f);
         anim.setDuration(WAVE_REBOUND_MS);
-        anim.setInterpolator(new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f));
+        anim.setInterpolator(FLUID_EASE);
         anim.addUpdateListener(va -> {
             float v = (float) va.getAnimatedValue();
             for (int i = 0; i < views.size(); i++) {
@@ -1359,7 +1390,7 @@ public class MainActivity extends Activity {
                 .alpha(1f)
                 .translationY(0f)
                 .setDuration(175L)
-                .setInterpolator(new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f))
+                .setInterpolator(FLUID_EASE)
                 .withLayer()
                 .start();
     }
@@ -1488,9 +1519,6 @@ public class MainActivity extends Activity {
         if (backdropView != null) backdropView.setSearchTransitionProgress(p);
         if (niagaraHeaderView != null) niagaraHeaderView.applySearchFadeProgress(p);
         if (coinButton != null) coinButton.applySearchTransition(p);
-        if (p > 0.05f && edgeQuickLaunchOverlay != null && edgeQuickLaunchOverlay.isTracking()) {
-            edgeQuickLaunchOverlay.cancelImmediately();
-        }
         if (searchBarCard != null && searchBarCard.getVisibility() == View.VISIBLE) {
             searchBarCard.setAlpha(p);
             float baseLift = Build.VERSION.SDK_INT >= 30 ? -currentImeLiftPx : 0f;
@@ -1519,7 +1547,7 @@ public class MainActivity extends Activity {
         updateSearchTransition(searchTransitionProgress);
         final ValueAnimator anim = ValueAnimator.ofFloat(searchTransitionProgress, on ? 1f : 0f);
         anim.setDuration(SEARCH_TRANSITION_MS);
-        anim.setInterpolator(new PathInterpolator(0.25f, 0.1f, 0.25f, 1.0f));
+        anim.setInterpolator(SEARCH_EASE);
         anim.addUpdateListener(va -> updateSearchTransition((float) va.getAnimatedValue()));
         anim.addListener(new AnimatorListenerAdapter() {
             @Override
@@ -1560,7 +1588,6 @@ public class MainActivity extends Activity {
             } else if (inAllAppsMode && !searchActive) {
                 niagaraHeaderView.setVisibility(View.GONE);
             }
-            // 进入搜索态时保持 HeaderView 短暂可见，由 animateSearchTransition(true) 执行完整 220ms 淡出后在回调隐藏
         }
         animateSearchTransition(searchActive);
         if (streamListView != null) {
@@ -1643,6 +1670,7 @@ public class MainActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
+                if (suppressSearchTextChange) return;
                 updateSearchPasteVisibility();
                 rebuildStreamRows();
             }
@@ -1751,7 +1779,9 @@ public class MainActivity extends Activity {
         stopListFlingAndResetTop();
         searchActive = false;
         hideSoftKeyboard();
+        suppressSearchTextChange = true;
         searchInput.setText("");
+        suppressSearchTextChange = false;
         updateFirstPageExtrasVisibility();
         rebuildStreamRows();
         stopListFlingAndResetTop();
@@ -1763,14 +1793,23 @@ public class MainActivity extends Activity {
     }
 
     private void openSystemRecentsOverview() {
-        if (popupController != null) popupController.dismiss(false);
-        if (searchActive) closeInstantSearch();
+        if (workspaceRoot != null) {
+            workspaceRoot.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        }
+        if (popupController != null && popupController.isShowing()) {
+            popupController.dismiss(false);
+        }
+        if (currentSheetDialog != null && currentSheetDialog.isShowing()) {
+            currentSheetDialog.dismiss();
+        }
+        if (searchActive) {
+            closeInstantSearch();
+        } else {
+            hideSoftKeyboard();
+        }
         boolean ok = GestureLockService.openRecentsOverview();
         if (!ok) {
-            Toast.makeText(this, "提示：开启无障碍服务即可一键呼出系统多任务后台", Toast.LENGTH_SHORT).show();
-            try {
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-            } catch (Throwable ignored) {}
+            promptAccessibilitySetup("一键系统多任务后台");
         }
     }
 
@@ -1813,7 +1852,7 @@ public class MainActivity extends Activity {
             }
         }
         return RecentAppsTracker.computeSnapshot(
-                getStringList(K_RECENT_KEYS),
+                prefsStore.getRecentKeys(),
                 RecentAppsTracker.loadLocalTimestamps(prefs),
                 usageTsByKey,
                 RecentAppsTracker.loadDismissedTimestamps(prefs),
@@ -1824,27 +1863,16 @@ public class MainActivity extends Activity {
                 System.currentTimeMillis());
     }
 
-    private List<EdgeQuickLaunchOverlay.QuickItem> buildQuickLaunchItems() {
-        RecentAppsTracker.Snapshot snap = buildRecentSnapshot();
-        List<EdgeQuickLaunchOverlay.QuickItem> out = new ArrayList<>();
-        for (RecentAppsTracker.TaskRecord tr : snap.quickLaunchQueue) {
-            AppEntry app = findAppByKey(tr.idKey);
-            if (app != null) {
-                out.add(new EdgeQuickLaunchOverlay.QuickItem(tr, app, getShapedIcon(app)));
-            }
-        }
-        return out;
-    }
-
     private void returnToHomeFavorites() {
-        if (edgeQuickLaunchOverlay != null) edgeQuickLaunchOverlay.cancelImmediately();
         if (popupController != null) popupController.dismiss(false);
         if (currentSheetDialog != null && currentSheetDialog.isShowing()) currentSheetDialog.dismiss();
         cooldownWaveBars();
         boolean needRebuild = searchActive || inAllAppsMode;
         if (searchActive) {
             searchActive = false;
+            suppressSearchTextChange = true;
             searchInput.setText("");
+            suppressSearchTextChange = false;
         }
         hideSoftKeyboard();
         uiHandler.removeCallbacks(clearHighlightTask);
@@ -1861,8 +1889,7 @@ public class MainActivity extends Activity {
     private void applyHeroStatusMetrics(LunarStatusEngine.DeviceMetrics dm) {
         if (dm == null) return;
         if (niagaraHeaderView != null) {
-            SimpleDateFormat sdf = new SimpleDateFormat("M月d日 EEE", Locale.CHINESE);
-            String dateStr = sdf.format(new Date());
+            String dateStr = headerDateFmt.format(new Date());
             niagaraHeaderView.updateDateLunar(dateStr, dm.lunarLine);
             niagaraHeaderView.updateMetrics(dm.batteryPct, dm.charging, dm.batteryTempC, dm.ramAvailGb);
         }
@@ -1938,12 +1965,7 @@ public class MainActivity extends Activity {
 
     private void openSystemWeatherApp() {
         PendingIntent pi = NotificationHubService.weatherIntent;
-        if (pi != null) {
-            try {
-                pi.send();
-                return;
-            } catch (Throwable ignored) {}
-        }
+        if (sendPendingIntentWithBal(pi)) return;
         String cachedPkg = NotificationHubService.weatherPackage;
         if (cachedPkg != null && !cachedPkg.isEmpty()) {
             Intent i = getPackageManager().getLaunchIntentForPackage(cachedPkg);
@@ -1982,7 +2004,14 @@ public class MainActivity extends Activity {
     }
 
     private void refreshHeroStatusWidgets() {
-        applyHeroStatusMetrics(LunarStatusEngine.readMetrics(this));
+        AppExecutors.getInstance().computation().execute(() -> {
+            final LunarStatusEngine.DeviceMetrics dm = LunarStatusEngine.readMetrics(MainActivity.this);
+            uiHandler.post(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    applyHeroStatusMetrics(dm);
+                }
+            });
+        });
     }
 
     private void refreshStickyNotePill() {
@@ -2086,13 +2115,12 @@ public class MainActivity extends Activity {
     }
 
     private void showDeviceStatusDialog() {
-        JSONObject counts = getLaunchCountsJson();
         int totalLaunches = 0;
-        for (Iterator<String> it = counts.keys(); it.hasNext(); ) {
-            totalLaunches += counts.optInt(it.next(), 0);
+        for (Integer c : prefsStore.getLaunchCountsMap().values()) {
+            if (c != null) totalLaunches += c;
         }
         final LunarStatusEngine.DeviceMetrics dm = LunarStatusEngine.readMetrics(this);
-        final int favCount = getStringList(K_FAVS).size();
+        final int favCount = prefsStore.getFavs().size();
         final int appCount = allApps.size();
 
         final LinearLayout box = new LinearLayout(this);
@@ -2112,7 +2140,6 @@ public class MainActivity extends Activity {
         lunarTv.setPadding(0, dp(4), 0, dp(10));
         box.addView(lunarTv);
 
-        // 2x2 可视化仪表盘磁贴
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         View batTile = buildStatusMetricTile(
@@ -2177,13 +2204,12 @@ public class MainActivity extends Activity {
             @Override public Activity getActivity() { return MainActivity.this; }
             @Override public FrameLayout getWorkspaceRoot() { return workspaceRoot; }
             @Override public View[] getBlurTargets() {
-                return new View[]{workspaceMainColumn, backdropView, rightWaveBar, leftGhostWaveBar};
+                return blurSceneContainer != null
+                        ? new View[]{blurSceneContainer}
+                        : new View[]{workspaceMainColumn, backdropView};
             }
             @Override public void onPopupVisibilityChanged(boolean showing) {
                 if (showing) {
-                    if (edgeQuickLaunchOverlay != null) {
-                        edgeQuickLaunchOverlay.cancelImmediately();
-                    }
                     if (coinButton != null && coinButton.getVisibility() == View.VISIBLE) {
                         coinButton.animate().cancel();
                         coinButton.setClickable(false);
@@ -2217,8 +2243,8 @@ public class MainActivity extends Activity {
             @Override public int getNavBottomPx() { return currentNavBottomPx; }
             @Override public Drawable getAppIcon(AppEntry app) { return getShapedIcon(app); }
             @Override public View findRowIconView(View rowView) { return MainActivity.this.findRowIconView(rowView); }
-            @Override public boolean isFavorite(AppEntry app) { return app != null && getStringList(K_FAVS).contains(app.idKey); }
-            @Override public boolean isInlineNotifEnabled() { return prefs.getBoolean(K_INLINE_NOTIF, true); }
+            @Override public boolean isFavorite(AppEntry app) { return app != null && prefsStore.isFavorite(app.idKey); }
+            @Override public boolean isInlineNotifEnabled() { return prefsStore.isInlineNotif(); }
             @Override public boolean isVirtualSettingsApp(AppEntry app) { return app == virtualSettingsApp; }
             @Override public List<ShortcutInfo> queryPopupShortcuts(AppEntry app) { return MainActivity.this.queryPopupShortcuts(app); }
             @Override public Drawable loadShortcutIcon(ShortcutInfo sc) {
@@ -2242,12 +2268,12 @@ public class MainActivity extends Activity {
             }
             @Override public void hideApp(AppEntry app) {
                 if (app == null) return;
-                List<String> hid = getStringList(K_HIDDEN);
+                List<String> hid = prefsStore.getHiddenList();
                 if (!hid.contains(app.idKey)) hid.add(app.idKey);
-                putStringList(K_HIDDEN, hid);
-                List<String> favs = getStringList(K_FAVS);
+                prefsStore.saveHidden(hid);
+                List<String> favs = prefsStore.getFavs();
                 favs.remove(app.idKey);
-                putStringList(K_FAVS, favs);
+                prefsStore.saveFavs(favs);
                 rebuildStreamRows();
                 Toast.makeText(MainActivity.this, "已隐藏，可在控制中心恢复", Toast.LENGTH_SHORT).show();
             }
@@ -2292,27 +2318,11 @@ public class MainActivity extends Activity {
     private boolean touchDownInHeader = false;
     private boolean touchDownInWaveEdge = false;
     private boolean touchDownOnCoin = false;
-    private boolean edgeQuickSwiping = false;
-    private boolean edgeSwipeFromLeft = true;
+    private boolean touchDownInBottomNav = false;
 
     private boolean hasClearableNotification(AppEntry app) {
         if (app == null || app.component == null) return false;
         return NotificationHubService.hasClearableNotifications(app.component.getPackageName());
-    }
-
-    private void cancelChildrenAndStartEdgeSwipe(MotionEvent ev, boolean fromLeft, float absDx) {
-        edgeQuickSwiping = true;
-        edgeSwipeFromLeft = fromLeft;
-        swipedRowPos = -1;
-        swipedRowView = null;
-        if (streamListView != null) streamListView.requestDisallowInterceptTouchEvent(true);
-        MotionEvent cancel = MotionEvent.obtain(ev);
-        cancel.setAction(MotionEvent.ACTION_CANCEL);
-        super.dispatchTouchEvent(cancel);
-        if (gestureDetector != null) gestureDetector.onTouchEvent(cancel);
-        cancel.recycle();
-        edgeQuickLaunchOverlay.beginSwipe(fromLeft, touchStartY, buildQuickLaunchItems());
-        edgeQuickLaunchOverlay.updateSwipe(absDx);
     }
 
     @Override
@@ -2321,28 +2331,13 @@ public class MainActivity extends Activity {
             return super.dispatchTouchEvent(ev);
         }
         int action = ev.getActionMasked();
-        if (edgeQuickSwiping && action != MotionEvent.ACTION_DOWN) {
-            if (action == MotionEvent.ACTION_MOVE) {
-                float dx = ev.getRawX() - touchStartX;
-                float signedPull = edgeSwipeFromLeft ? -dx : dx;
-                if (edgeQuickLaunchOverlay != null) {
-                    edgeQuickLaunchOverlay.updateSwipe(Math.max(0f, signedPull));
-                }
-            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                edgeQuickSwiping = false;
-                if (edgeQuickLaunchOverlay != null) {
-                    edgeQuickLaunchOverlay.finishSwipe(action == MotionEvent.ACTION_UP);
-                }
-            }
-            return true;
-        }
         if (action == MotionEvent.ACTION_DOWN) {
             rightRowSwiping = false;
             rightSwipeThresholdTicked = false;
             leftSwipeThresholdTicked = false;
-            edgeQuickSwiping = false;
             touchDownInWaveEdge = false;
             touchDownOnCoin = false;
+            touchDownInBottomNav = false;
 
             rowSwiping = false;
             swipedRowPos = -1;
@@ -2352,6 +2347,13 @@ public class MainActivity extends Activity {
             touchStartX = ev.getRawX();
             touchStartY = ev.getRawY();
 
+            int decorH = getWindow().getDecorView().getHeight();
+            if (decorH > 0 && touchStartY > decorH - currentNavBottomPx - dp(24)) {
+                // 底部系统导航手势安全区完全放行，确保上推直呼原生系统多任务后台零干扰
+                touchDownInBottomNav = true;
+                return super.dispatchTouchEvent(ev);
+            }
+
             if (streamListView != null) {
                 int[] loc = new int[2];
                 streamListView.getLocationOnScreen(loc);
@@ -2359,7 +2361,7 @@ public class MainActivity extends Activity {
                     touchDownInHeader = true;
                 }
                 int w = getWindow().getDecorView().getWidth();
-                int edgeGuard = (inAllAppsMode || searchActive) ? dp(48) : dp(38);
+                int edgeGuard = dp(46);
                 boolean inWaveEdge = (touchStartX > w - edgeGuard) || (touchStartX < edgeGuard);
                 touchDownInWaveEdge = inWaveEdge;
 
@@ -2389,7 +2391,7 @@ public class MainActivity extends Activity {
                                 swipedRowView = child;
                                 touchDownOnAppRow = true;
 
-                                // 精确识别应用行右侧大片空白区为桌面空白，支持双击熄屏与空白区左右滑快启
+                                // 精确识别应用行右侧大片空白区为桌面空白，支持双击熄屏
                                 if (row.app != null && child instanceof ViewGroup) {
                                     ViewGroup vg = (ViewGroup) child;
                                     if (vg.getChildCount() > 0) {
@@ -2408,28 +2410,19 @@ public class MainActivity extends Activity {
                     }
                 }
             }
+        } else if (touchDownInBottomNav) {
+            return super.dispatchTouchEvent(ev);
         } else if (swipedRowPos >= 0) {
             StreamRow swipedRow = swipedRowPos < streamRows.size() ? streamRows.get(swipedRowPos) : null;
             // 1. 右滑统一触发 Pop-up（同时支持应用行与文件夹行）
             if (!(rowSwiping && !rightRowSwiping) && handleItemSwipeRight(swipedRowView, swipedRow, ev)) {
                 return true;
             }
-            // 2. 安全化左滑：仅当目标应用存在可清除未读通知时才清除通知；否则在首页交由左侧快启浮层承接
+            // 2. 安全化左滑：仅当目标应用存在可清除未读通知时才清除通知，绝不误删常用
             AppEntry targetApp = (swipedRow != null) ? swipedRow.app : null;
             boolean canLeftClear = targetApp != null && targetApp != virtualSettingsApp && hasClearableNotification(targetApp);
             float dx = ev.getRawX() - touchStartX;
             float dy = ev.getRawY() - touchStartY;
-            if (!rowSwiping && !canLeftClear && !inAllAppsMode && !searchActive && !isWaveScrubbing
-                    && !touchDownInWaveEdge && !touchDownOnCoin
-                    && action == MotionEvent.ACTION_MOVE
-                    && edgeQuickLaunchOverlay != null && edgeQuickLaunchOverlay.isUserEnabled()) {
-                if (touchSlopPx <= 0) touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
-                float minSwipe = Math.max(touchSlopPx, dp(14));
-                if (-dx > minSwipe && -dx > Math.abs(dy) * 1.35f) {
-                    cancelChildrenAndStartEdgeSwipe(ev, true, -dx);
-                    return true;
-                }
-            }
             if (!rowSwiping && canLeftClear && action == MotionEvent.ACTION_MOVE
                     && -dx > dp(20) && -dx > Math.abs(dy) * 2.0f) {
                 rowSwiping = true;
@@ -2456,7 +2449,7 @@ public class MainActivity extends Activity {
                     }
                 } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                     if (swipedRowView != null) {
-                        swipedRowView.animate().translationX(0f).setDuration(190).start();
+                        swipedRowView.animate().translationX(0f).setDuration(190).withLayer().start();
                     }
                     if (action == MotionEvent.ACTION_UP && targetApp != null && dx < -dp(56)) {
                         getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -2470,19 +2463,6 @@ public class MainActivity extends Activity {
                     leftSwipeThresholdTicked = false;
                     swipedRowPos = -1;
                 }
-                return true;
-            }
-        } else if (!rowSwiping && !inAllAppsMode && !searchActive && !isWaveScrubbing
-                && !touchDownInWaveEdge && !touchDownOnCoin
-                && action == MotionEvent.ACTION_MOVE
-                && edgeQuickLaunchOverlay != null && edgeQuickLaunchOverlay.isUserEnabled()) {
-            // 桌面空白区双向横滑：左滑从左侧滑出最后退出应用，右滑从右侧滑出最后退出应用
-            float dx = ev.getRawX() - touchStartX;
-            float dy = ev.getRawY() - touchStartY;
-            if (touchSlopPx <= 0) touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
-            float minSwipe = Math.max(touchSlopPx, dp(14));
-            if (Math.abs(dx) > minSwipe && Math.abs(dx) > Math.abs(dy) * 1.35f) {
-                cancelChildrenAndStartEdgeSwipe(ev, dx < 0f, Math.abs(dx));
                 return true;
             }
         }
@@ -2527,7 +2507,7 @@ public class MainActivity extends Activity {
             return true;
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            itemView.animate().translationX(0f).setDuration(190).start();
+            itemView.animate().translationX(0f).setDuration(190).withLayer().start();
             boolean trigger = action == MotionEvent.ACTION_UP && dx > dp(56);
             rightRowSwiping = false;
             rightSwipeThresholdTicked = false;
@@ -2573,14 +2553,14 @@ public class MainActivity extends Activity {
     }
 
     private void toggleFavoriteQuickly(AppEntry app) {
-        List<String> favs = getStringList(K_FAVS);
+        List<String> favs = prefsStore.getFavs();
         if (favs.contains(app.idKey)) {
             favs.remove(app.idKey);
-            putStringList(K_FAVS, favs);
+            prefsStore.saveFavs(favs);
             Toast.makeText(this, "已移出常用应用：" + app.label, Toast.LENGTH_SHORT).show();
         } else {
             favs.add(app.idKey);
-            putStringList(K_FAVS, favs);
+            prefsStore.saveFavs(favs);
             Toast.makeText(this, "已加入第一页常用应用：" + app.label, Toast.LENGTH_SHORT).show();
         }
         rebuildStreamRows();
@@ -2591,9 +2571,9 @@ public class MainActivity extends Activity {
         public boolean onDoubleTapEvent(MotionEvent e) {
             if (e.getActionMasked() != MotionEvent.ACTION_UP) return false;
             if (searchActive || !prefs.getBoolean(K_DOUBLE_TAP_LOCK, true)) return false;
-            if (touchDownOnAppRow) return false;
+            if (touchDownOnAppRow || touchDownInHeader || touchDownOnCoin || touchDownInBottomNav) return false;
             int w = getWindow().getDecorView().getWidth();
-            if (e.getRawX() > w - dp(38) || e.getRawX() < dp(32)) return false;
+            if (e.getRawX() > w - dp(46) || e.getRawX() < dp(46)) return false;
             long now = SystemClock.uptimeMillis();
             if (now - lastDoubleTapLock < 2000) return true;
             lastDoubleTapLock = now;
@@ -2603,9 +2583,11 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
-            if (e1 == null || e2 == null) return false;
+            if (e1 == null || e2 == null || touchDownOnCoin || touchDownInBottomNav) return false;
             int w = getWindow().getDecorView().getWidth();
-            if (isWaveScrubbing || e1.getRawX() > w - dp(50) || e1.getRawX() < dp(42)) return false;
+            int h = getWindow().getDecorView().getHeight();
+            if (isWaveScrubbing || e1.getRawX() > w - dp(50) || e1.getRawX() < dp(46)) return false;
+            if (h > 0 && e1.getRawY() > h - currentNavBottomPx - dp(24)) return false;
 
             float dy = e2.getY() - e1.getY();
             float dx = e2.getX() - e1.getX();
@@ -2680,7 +2662,7 @@ public class MainActivity extends Activity {
         box.addView(makeText(featureName + " · 辅助手势授权", 17.5f, theme.textPrimary, true));
         TextView msg = makeText(
                 "请在「无障碍 → 已下载的应用」中开启「流光桌面 · 手势双击锁屏与通知栏」。\n\n"
-                + "• 该服务 100% 本地运行，仅执行锁屏与拉开通知栏动作，绝不读取屏幕内容。\n"
+                + "• 该服务 100% 本地运行，仅执行系统多任务、锁屏与拉开通知栏动作，后台零窗口唤醒。\n"
                 + "• 如遇系统提示“受限制的设置”，请先点下方「解除受限设置」→ 右上角 ⋮ → 允许受限制的设置。",
                 13f, theme.textSecondary, false);
         msg.setPadding(0, dp(8), 0, dp(12));
@@ -2740,7 +2722,7 @@ public class MainActivity extends Activity {
         a.idKey = comp.flattenToShortString() + "@" + a.userSerial;
         a.rawLabel = rawLabel;
 
-        String customAlias = getAliasesJson().optString(a.idKey, "");
+        String customAlias = prefsStore != null ? prefsStore.getAlias(a.idKey) : "";
         if (!customAlias.isEmpty()) {
             a.label = customAlias;
         } else {
@@ -2750,6 +2732,7 @@ public class MainActivity extends Activity {
         a.fullPy = keys[0];
         a.iniPy = keys[1];
         a.t9Digits = keys[2];
+        a.t9Full = keys[3];
         a.groupChar = PinyinEngine.groupLetter(a.label);
         return a;
     }
@@ -2774,12 +2757,12 @@ public class MainActivity extends Activity {
         a.fullPy = keys[0];
         a.iniPy = keys[1];
         a.t9Digits = keys[2];
+        a.t9Full = keys[3];
         a.groupChar = PinyinEngine.groupLetter(a.label);
         try {
             int dpi = getResources().getDisplayMetrics().densityDpi;
             Drawable d = null;
             try {
-                // 🚀 优先获取未打角标的原生高质图标，去除浏览器的小狮子/浏览器角标
                 d = launcherApps.getShortcutIconDrawable(sc, dpi);
             } catch (Throwable ignored) {}
             if (d == null) {
@@ -2787,119 +2770,22 @@ public class MainActivity extends Activity {
                     d = launcherApps.getShortcutBadgedIconDrawable(sc, dpi);
                 } catch (Throwable ignored) {}
             }
-            if (name.contains("反重力")) {
-                d = createAntiGravityDrawable();
-            }
             a.rawIcon = d;
         } catch (Throwable ignored) {}
-        getShapedIcon(a);
-        return a;
-    }
-
-    private Drawable createAntiGravityDrawable() {
-        int size = dp(64);
-        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bmp);
-
-        // 1. 底色：深灰蓝高雅圆角矩形背景 (Squircle)
-        Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bgPaint.setColor(0xFF1E202E);
-        RectF bgRect = new RectF(0, 0, size, size);
-        float radius = size * 0.24f;
-        canvas.drawRoundRect(bgRect, radius, radius, bgPaint);
-
-        // 2. 绘制反重力彩虹拱门 (Antigravity Rainbow Arch)
-        Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        strokePaint.setStyle(Paint.Style.STROKE);
-        strokePaint.setStrokeWidth(size * 0.14f);
-        strokePaint.setStrokeCap(Paint.Cap.ROUND);
-        strokePaint.setStrokeJoin(Paint.Join.ROUND);
-
-        int[] colors = new int[] {
-                0xFF3B82F6, 0xFF06B6D4, 0xFFEAB308, 0xFFF97316, 0xFFEC4899, 0xFF8B5CF6
-        };
-        float[] positions = new float[] { 0f, 0.2f, 0.45f, 0.65f, 0.85f, 1f };
-        android.graphics.LinearGradient gradient = new android.graphics.LinearGradient(
-                size * 0.24f, size * 0.82f, size * 0.76f, size * 0.82f,
-                colors, positions, android.graphics.Shader.TileMode.CLAMP
-        );
-        strokePaint.setShader(gradient);
-
-        Path archPath = new Path();
-        float left = size * 0.25f;
-        float top = size * 0.22f;
-        float right = size * 0.75f;
-        float bottom = size * 0.78f;
-
-        archPath.moveTo(left, bottom);
-        archPath.lineTo(left, top + (right - left) / 2f);
-        RectF arcRect = new RectF(left, top, right, top + (right - left));
-        archPath.arcTo(arcRect, 180, 180, false);
-        archPath.lineTo(right, bottom);
-
-        canvas.drawPath(archPath, strokePaint);
-        return new BitmapDrawable(getResources(), bmp);
-    }
-
-    private AppEntry buildWebShortcutAppEntry(String name, String uri, String pkg) {
-        if (name == null || name.isEmpty()) name = "反重力";
-        AppEntry a = new AppEntry();
-        a.user = Process.myUserHandle();
-        a.userSerial = getUserSerial(a.user);
-        a.isClone = false;
-        a.isShortcut = true;
-        Intent targetIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
-        if (pkg != null && !pkg.isEmpty()) targetIntent.setPackage(pkg);
-        // 🚀 独立任务与独立窗口参数配置
-        targetIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        targetIntent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-        targetIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
-
-        targetIntent.putExtra("org.chromium.chrome.browser.webapp_url", uri);
-        targetIntent.putExtra("org.chromium.chrome.browser.webapp_id", uri);
-        targetIntent.putExtra("org.chromium.chrome.browser.webapp_title", name);
-        targetIntent.putExtra("org.chromium.chrome.browser.webapp_display_mode", 1);
-        targetIntent.putExtra("org.chromium.chrome.browser.theme_color", 0xFF18181B);
-        Bundle cctBundle = new Bundle();
-        cctBundle.putBinder("android.support.customtabs.extra.SESSION", null);
-        cctBundle.putBinder("androidx.browser.customtabs.extra.SESSION", null);
-        targetIntent.putExtras(cctBundle);
-        targetIntent.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", 0xFF18181B);
-        targetIntent.putExtra("androidx.browser.customtabs.extra.TOOLBAR_COLOR", 0xFF18181B);
-        targetIntent.putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
-        targetIntent.putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true);
-
-        a.shortcutIntent = targetIntent;
-        a.component = new ComponentName(pkg != null ? pkg : "com.brave.browser", "Shortcut." + name);
-        a.idKey = "webshortcut:" + name + "@" + a.userSerial;
-        a.rawLabel = name;
-        a.label = name;
-        String[] keys = PinyinEngine.buildSearchKeys(a.label);
-        a.fullPy = keys[0];
-        a.iniPy = keys[1];
-        a.t9Digits = keys[2];
-        a.groupChar = PinyinEngine.groupLetter(a.label);
-        try {
-            if (name.contains("反重力")) {
-                a.rawIcon = createAntiGravityDrawable();
-            } else {
-                PackageManager pm = getPackageManager();
-                if (pkg != null) a.rawIcon = pm.getApplicationIcon(pkg);
-                else a.rawIcon = getApplicationInfo().loadIcon(pm);
-            }
-        } catch (Throwable ignored) {}
-        getShapedIcon(a);
+        shapeIconInBg(a);
         return a;
     }
 
     private void sortAppList(List<AppEntry> list) {
-        final JSONObject usage = getLaunchCountsJson();
+        final Map<String, Integer> usage = prefsStore != null ? prefsStore.getLaunchCountsMap() : Collections.<String, Integer>emptyMap();
         Collections.sort(list, (x, y) -> {
             int gx = WAVE_SYMBOLS.indexOf(x.groupChar);
             int gy = WAVE_SYMBOLS.indexOf(y.groupChar);
             if (gx != gy) return gx - gy;
-            int ux = usage.optInt(x.idKey, 0);
-            int uy = usage.optInt(y.idKey, 0);
+            Integer uxObj = usage.get(x.idKey);
+            Integer uyObj = usage.get(y.idKey);
+            int ux = uxObj != null ? uxObj : 0;
+            int uy = uyObj != null ? uyObj : 0;
             if (ux != uy) return uy - ux;
             int c = x.fullPy.compareTo(y.fullPy);
             return c != 0 ? c : x.label.compareTo(y.label);
@@ -2912,9 +2798,11 @@ public class MainActivity extends Activity {
             return;
         }
         isLoadingApps = true;
-        final Map<String, AppEntry> existingMap = new HashMap<>();
-        for (AppEntry a : allApps) existingMap.put(a.idKey, a);
-        final int shapeMode = prefs.getInt(K_ICON_SHAPE, 0);
+        final Map<String, AppEntry> existingMap = new HashMap<>(allApps.size() * 2);
+        for (AppEntry a : allApps) {
+            if (a != null && a.idKey != null) existingMap.put(a.idKey, a);
+        }
+        final AuroraTheme activeTheme = theme;
 
         AppExecutors.getInstance().computation().execute(() -> {
             Process.setThreadPriority(ColorOsBackgroundPolicy.clampThreadPriority(Process.THREAD_PRIORITY_BACKGROUND));
@@ -2928,21 +2816,22 @@ public class MainActivity extends Activity {
                         AppEntry a = buildAppEntry(
                                 info.getComponentName(), u, lb == null ? pkg : lb.toString().trim());
                         AppEntry old = existingMap.get(a.idKey);
-                        if (old != null && old.shapedIcon != null && old.shapedMode == shapeMode) {
+                        int expectedSig = iconShaper != null
+                                ? iconShaper.computeCurrentSignature(a.idKey, activeTheme) : -1;
+                        if (old != null && old.shapedIcon != null && old.shapedMode == expectedSig) {
                             a.rawIcon = old.rawIcon;
                             a.shapedIcon = old.shapedIcon;
                             a.shapedMode = old.shapedMode;
                         } else {
                             try { a.rawIcon = info.getBadgedIcon(0); } catch (Throwable ignored) {}
-                            getShapedIcon(a);
+                            shapeIconInBg(a);
                         }
                         loaded.add(a);
                     }
                 }
             } catch (Throwable ignored) {}
 
-            // 🚀 1. 读取系统已固化到桌面的 Pinned Shortcuts (仅限用户添加到桌面的快捷方式与 PWA，严禁引入动态动作快捷方式)
-            boolean hasAntiGravity = false;
+            // 读取系统已固化到桌面的 Pinned Shortcuts（仅用户固定快捷方式与 PWA）
             try {
                 if (launcherApps.hasShortcutHostPermission()) {
                     for (UserHandle u : launcherApps.getProfiles()) {
@@ -2953,64 +2842,35 @@ public class MainActivity extends Activity {
                             for (ShortcutInfo sc : pinned) {
                                 if (sc == null || !sc.isPinned()) continue;
                                 AppEntry sa = buildShortcutAppEntry(sc, u);
-                                if (sa != null) {
-                                    loaded.add(sa);
-                                    if (sa.label != null && sa.label.contains("反重力")) hasAntiGravity = true;
-                                }
+                                if (sa != null) loaded.add(sa);
                             }
                         }
                     }
                 }
             } catch (Throwable ignored) {}
 
-            // 🚀 1.1 扫描并加载通过 Chrome/Chromium 等浏览器安装的 WebAPK 独立 PWA 应用
-            try {
-                PackageManager pm = getPackageManager();
-                List<PackageInfo> installedPackages = pm.getInstalledPackages(0);
-                for (PackageInfo pi : installedPackages) {
-                    if (pi.packageName != null && pi.packageName.startsWith("org.chromium.webapk.")) {
-                        boolean alreadyLoaded = false;
-                        for (AppEntry ex : loaded) {
-                            if (ex.component != null && pi.packageName.equals(ex.component.getPackageName())) {
-                                alreadyLoaded = true;
-                                break;
-                            }
-                        }
-                        if (!alreadyLoaded) {
-                            Intent launchIntent = pm.getLaunchIntentForPackage(pi.packageName);
-                            if (launchIntent != null) {
-                                ComponentName cn = launchIntent.getComponent();
-                                if (cn == null) cn = new ComponentName(pi.packageName, "Main");
-                                CharSequence lb = pi.applicationInfo.loadLabel(pm);
-                                AppEntry wa = buildAppEntry(cn, Process.myUserHandle(), lb != null ? lb.toString().trim() : pi.packageName);
-                                try { wa.rawIcon = pi.applicationInfo.loadIcon(pm); } catch (Throwable ignored) {}
-                                getShapedIcon(wa);
-                                loaded.add(wa);
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-
-            // 🚀 2. 用户特别指定需求：在 Brave 浏览器创建的「反重力」快捷方式，确保 100% 出现在所有应用列表内
-            if (!hasAntiGravity) {
-                String bravePkg = null;
-                for (AppEntry a : loaded) {
-                    if (a.component != null && a.component.getPackageName().contains("brave")) {
-                        bravePkg = a.component.getPackageName();
-                        break;
-                    }
-                }
-                AppEntry ag = buildWebShortcutAppEntry("反重力", "https://antigravity.google.com", bravePkg != null ? bravePkg : "com.brave.browser");
-                loaded.add(ag);
-            }
-
-            // 🚀 3. 注入 ColorOS 小布助手 AI，确保小布出现在所有应用列表与字母检索中
             injectXiaoBuIfAvailable(loaded);
-
             sortAppList(loaded);
 
-            // 🚀 4. 后台预索引应用内快捷方式（如微信扫一扫、支付宝付款码），支持极速搜索直达
+            // Stage 1: 立即将主应用列表上屏，冷启动首帧零等待快捷方式全量扫描
+            uiHandler.post(() -> {
+                isLoadingApps = false;
+                allApps.clear();
+                allApps.addAll(loaded);
+                rebuildAllAppsIndex();
+                availableLetters.clear();
+                letterTopPreview.clear();
+                letterTopApp.clear();
+                autoPopulateInitialFavoritesIfEmpty();
+                rebuildStreamRows();
+                writeDiskAppCache();
+                if (pendingReloadApps) {
+                    pendingReloadApps = false;
+                    loadInstalledAppsAsync();
+                }
+            });
+
+            // Stage 2: 后台异步预索引应用内快捷方式（如微信扫一扫、支付宝付款码），不阻塞首屏
             final List<ShortcutSearchEntry> shortcutEntries = new ArrayList<>();
             try {
                 if (launcherApps.hasShortcutHostPermission()) {
@@ -3029,23 +2889,11 @@ public class MainActivity extends Activity {
                     }
                 }
             } catch (Throwable ignored) {}
-
             uiHandler.post(() -> {
-                isLoadingApps = false;
-                allApps.clear();
-                allApps.addAll(loaded);
-                rebuildAllAppsIndex();
                 cachedShortcuts.clear();
                 cachedShortcuts.addAll(shortcutEntries);
-                availableLetters.clear();
-                letterTopPreview.clear();
-                letterTopApp.clear();
-                autoPopulateInitialFavoritesIfEmpty();
-                rebuildStreamRows();
-                writeDiskAppCache();
-                if (pendingReloadApps) {
-                    pendingReloadApps = false;
-                    loadInstalledAppsAsync();
+                if (searchActive && searchInput != null && searchInput.getText().length() >= 2) {
+                    rebuildStreamRows();
                 }
             });
         });
@@ -3053,7 +2901,7 @@ public class MainActivity extends Activity {
 
     private void autoPopulateInitialFavoritesIfEmpty() {
         if (prefs.getBoolean("auto_fav_seeded", false)) return;
-        List<String> currentFavs = getStringList(K_FAVS);
+        List<String> currentFavs = prefsStore.getFavs();
         if (!currentFavs.isEmpty() || allApps.isEmpty()) {
             prefs.edit().putBoolean("auto_fav_seeded", true).apply();
             return;
@@ -3081,7 +2929,7 @@ public class MainActivity extends Activity {
             if (!seeded.contains(a.idKey)) seeded.add(a.idKey);
         }
         if (!seeded.isEmpty()) {
-            putStringList(K_FAVS, seeded);
+            prefsStore.saveFavs(seeded);
         }
         prefs.edit().putBoolean("auto_fav_seeded", true).apply();
     }
@@ -3135,13 +2983,18 @@ public class MainActivity extends Activity {
         Set<String> addedPkgs = new HashSet<>();
         for (String pkg : notifPkgs) {
             if (pkg == null || homePkgs.contains(pkg) || !addedPkgs.add(pkg)) continue;
-            AppEntry match = null;
-            for (AppEntry a : allApps) {
-                if (a.isShortcut || a.component == null) continue;
-                if (hiddenSet.contains(a.idKey) || homeKeys.contains(a.idKey)) continue;
-                if (pkg.equals(a.component.getPackageName())) {
-                    match = a;
-                    break;
+            AppEntry match = allAppsByPkg.get(pkg);
+            if (match != null && (hiddenSet.contains(match.idKey) || homeKeys.contains(match.idKey))) {
+                match = null;
+            }
+            if (match == null) {
+                for (AppEntry a : allApps) {
+                    if (a.isShortcut || a.component == null) continue;
+                    if (hiddenSet.contains(a.idKey) || homeKeys.contains(a.idKey)) continue;
+                    if (pkg.equals(a.component.getPackageName())) {
+                        match = a;
+                        break;
+                    }
                 }
             }
             if (match != null) {
@@ -3153,14 +3006,12 @@ public class MainActivity extends Activity {
     }
 
     private List<String> computeSurfacedUnreadKeys() {
-        Set<String> hiddenSet = new HashSet<>(getStringList(K_HIDDEN));
-        Map<String, AppEntry> byKey = new HashMap<>();
-        for (AppEntry a : allApps) byKey.put(a.idKey, a);
+        Set<String> hiddenSet = prefsStore.getHiddenSet();
         Set<String> homeKeys = new HashSet<>();
         Set<String> homePkgs = new HashSet<>();
-        for (String fk : getStringList(K_FAVS)) {
+        for (String fk : prefsStore.getFavs()) {
             if (hiddenSet.contains(fk)) continue;
-            AppEntry a = byKey.get(fk);
+            AppEntry a = allAppsByKey.get(fk);
             if (a != null) {
                 homeKeys.add(a.idKey);
                 if (a.component != null) homePkgs.add(a.component.getPackageName());
@@ -3173,14 +3024,14 @@ public class MainActivity extends Activity {
             if (apps == null) continue;
             for (int j = 0; j < apps.length(); j++) {
                 String k = apps.optString(j);
-                AppEntry ma = byKey.get(k);
+                AppEntry ma = allAppsByKey.get(k);
                 if (ma != null) {
                     homeKeys.add(ma.idKey);
                     if (ma.component != null) homePkgs.add(ma.component.getPackageName());
                 }
             }
         }
-        List<AppEntry> apps = computeSurfacedUnreadApps(hiddenSet, byKey, homeKeys, homePkgs);
+        List<AppEntry> apps = computeSurfacedUnreadApps(hiddenSet, allAppsByKey, homeKeys, homePkgs);
         if (apps.isEmpty()) return Collections.emptyList();
         List<String> keys = new ArrayList<>(apps.size());
         for (AppEntry a : apps) keys.add(a.idKey);
@@ -3193,9 +3044,7 @@ public class MainActivity extends Activity {
 
         String rawQuery = searchInput == null ? "" : searchInput.getText().toString().trim();
         String query = rawQuery.toLowerCase(Locale.ROOT);
-        Set<String> hiddenSet = new HashSet<>(getStringList(K_HIDDEN));
-        Map<String, AppEntry> byKey = new HashMap<>();
-        for (AppEntry a : allApps) byKey.put(a.idKey, a);
+        Set<String> hiddenSet = prefsStore.getHiddenSet();
 
         if (searchActive) {
             if (!query.isEmpty()) {
@@ -3208,14 +3057,18 @@ public class MainActivity extends Activity {
                 if (cleanQ.length() >= 2 && !cachedShortcuts.isEmpty()) {
                     int scCount = 0;
                     for (ShortcutSearchEntry sc : cachedShortcuts) {
-                        if (hiddenSet.contains(sc.owner.idKey)) continue;
-                        String sl = sc.label.toLowerCase(Locale.ROOT);
-                        if (sl.contains(cleanQ) || sc.iniPy.startsWith(cleanQ) || sc.fullPy.contains(cleanQ)) {
+                        if (sc.owner == null || hiddenSet.contains(sc.owner.idKey)) continue;
+                        if (AppSearchEngine.matchesShortcut(
+                                sc.owner.label, sc.owner.iniPy, sc.owner.fullPy,
+                                sc.label, sc.iniPy, sc.fullPy,
+                                rawQuery, cleanQ)) {
                             streamRows.add(new StreamRow(StreamRow.TYPE_SHORTCUT_RESULT, sc.label, sc.owner, sc.shortcut));
                             if (++scCount >= 5) break;
                         }
                     }
                 }
+                final Map<String, Integer> launchCounts = prefsStore.getLaunchCountsMap();
+                final Map<String, Integer> recentOrder = AppSearchEngine.indexRecentOrder(prefsStore.getRecentKeys());
                 final Map<AppEntry, Integer> rankMap = new HashMap<>();
                 List<AppEntry> matches = new ArrayList<>();
                 for (AppEntry a : allApps) {
@@ -3226,10 +3079,27 @@ public class MainActivity extends Activity {
                         matches.add(a);
                     }
                 }
-                Collections.sort(matches, (x, y) -> rankMap.get(x) - rankMap.get(y));
-                if (virtualSettingsApp != null && matchRank(virtualSettingsApp, cleanQ) >= 0) {
-                    matches.add(virtualSettingsApp);
+                if (virtualSettingsApp != null) {
+                    int vRank = matchRank(virtualSettingsApp, cleanQ);
+                    if (vRank >= 0) {
+                        rankMap.put(virtualSettingsApp, vRank);
+                        matches.add(virtualSettingsApp);
+                    }
                 }
+                Collections.sort(matches, (x, y) -> {
+                    int rx = rankMap.get(x);
+                    int ry = rankMap.get(y);
+                    Integer cxObj = launchCounts.get(x.idKey);
+                    Integer cyObj = launchCounts.get(y.idKey);
+                    int cx = cxObj != null ? cxObj : 0;
+                    int cy = cyObj != null ? cyObj : 0;
+                    Integer oxObj = recentOrder.get(x.idKey);
+                    Integer oyObj = recentOrder.get(y.idKey);
+                    int ox = oxObj != null ? oxObj : Integer.MAX_VALUE;
+                    int oy = oyObj != null ? oyObj : Integer.MAX_VALUE;
+                    return AppSearchEngine.compareMatches(rx, cx, ox, x.fullPy, x.label,
+                            ry, cy, oy, y.fullPy, y.label);
+                });
                 for (int i = matches.size() - 1; i >= 0; i--) {
                     streamRows.add(new StreamRow(StreamRow.TYPE_ALL_APP, null, matches.get(i)));
                 }
@@ -3241,8 +3111,8 @@ public class MainActivity extends Activity {
                 Set<String> shown = new HashSet<>();
                 List<AppEntry> picks = new ArrayList<>();
                 boolean hasRecents = false;
-                for (String rk : getStringList(K_RECENT_KEYS)) {
-                    AppEntry a = byKey.get(rk);
+                for (String rk : prefsStore.getRecentKeys()) {
+                    AppEntry a = allAppsByKey.get(rk);
                     if (a != null && !hiddenSet.contains(rk) && shown.add(rk)) {
                         picks.add(a);
                         hasRecents = true;
@@ -3252,7 +3122,7 @@ public class MainActivity extends Activity {
                 if (picks.size() < 6) {
                     RecentAppsTracker.Snapshot snap = buildRecentSnapshot();
                     for (RecentAppsTracker.TaskRecord tr : snap.quickLaunchQueue) {
-                        AppEntry a = byKey.get(tr.idKey);
+                        AppEntry a = allAppsByKey.get(tr.idKey);
                         if (a != null && !hiddenSet.contains(a.idKey) && shown.add(a.idKey)) {
                             picks.add(a);
                             hasRecents = true;
@@ -3261,8 +3131,8 @@ public class MainActivity extends Activity {
                     }
                 }
                 if (picks.size() < 6) {
-                    for (String fk : getStringList(K_FAVS)) {
-                        AppEntry a = byKey.get(fk);
+                    for (String fk : prefsStore.getFavs()) {
+                        AppEntry a = allAppsByKey.get(fk);
                         if (a != null && !hiddenSet.contains(fk) && shown.add(fk)) {
                             picks.add(a);
                             if (picks.size() >= 6) break;
@@ -3294,16 +3164,16 @@ public class MainActivity extends Activity {
 
         if (!inAllAppsMode && !searchActive) {
             // 首页主态：常用应用流 + 原生文件夹行 + 动态未读通知浮现区
-            List<String> favs = getStringList(K_FAVS);
+            List<String> favs = prefsStore.getFavs();
             if (favs.isEmpty()) {
                 autoPopulateInitialFavoritesIfEmpty();
-                favs = getStringList(K_FAVS);
+                favs = prefsStore.getFavs();
             }
             Set<String> homeKeys = new HashSet<>();
             Set<String> homePkgs = new HashSet<>();
             for (String fk : favs) {
                 if (hiddenSet.contains(fk)) continue;
-                AppEntry a = byKey.get(fk);
+                AppEntry a = allAppsByKey.get(fk);
                 if (a != null) {
                     streamRows.add(new StreamRow(StreamRow.TYPE_FAV_APP, null, a));
                     homeKeys.add(a.idKey);
@@ -3318,7 +3188,7 @@ public class MainActivity extends Activity {
                     JSONArray fApps = fo.optJSONArray("apps");
                     if (fApps != null) {
                         for (int j = 0; j < fApps.length(); j++) {
-                            AppEntry ma = byKey.get(fApps.optString(j));
+                            AppEntry ma = allAppsByKey.get(fApps.optString(j));
                             if (ma != null) {
                                 homeKeys.add(ma.idKey);
                                 if (ma.component != null) homePkgs.add(ma.component.getPackageName());
@@ -3328,7 +3198,7 @@ public class MainActivity extends Activity {
                 }
             }
 
-            List<AppEntry> surfaced = computeSurfacedUnreadApps(hiddenSet, byKey, homeKeys, homePkgs);
+            List<AppEntry> surfaced = computeSurfacedUnreadApps(hiddenSet, allAppsByKey, homeKeys, homePkgs);
             if (!surfaced.isEmpty()) {
                 List<String> sKeys = new ArrayList<>(surfaced.size());
                 streamRows.add(new StreamRow(StreamRow.TYPE_SURFACED_DIVIDER, null, null));
@@ -3347,7 +3217,7 @@ public class MainActivity extends Activity {
         }
 
         // 全部应用流：保留同首字母内按使用频次竖列降序排列
-        final JSONObject launchCounts = getLaunchCountsJson();
+        final Map<String, Integer> launchCounts = prefsStore.getLaunchCountsMap();
         Map<Character, List<AppEntry>> grouped = new LinkedHashMap<>();
         for (AppEntry a : allApps) {
             if (hiddenSet.contains(a.idKey)) continue;
@@ -3369,8 +3239,10 @@ public class MainActivity extends Activity {
 
             List<AppEntry> sortedList = new ArrayList<>(list);
             Collections.sort(sortedList, (x, y) -> {
-                int ux = launchCounts.optInt(x.idKey, 0);
-                int uy = launchCounts.optInt(y.idKey, 0);
+                Integer uxObj = launchCounts.get(x.idKey);
+                Integer uyObj = launchCounts.get(y.idKey);
+                int ux = uxObj != null ? uxObj : 0;
+                int uy = uyObj != null ? uyObj : 0;
                 if (ux != uy) return uy - ux;
                 int c = x.fullPy.compareTo(y.fullPy);
                 return c != 0 ? c : x.label.compareTo(y.label);
@@ -3389,68 +3261,83 @@ public class MainActivity extends Activity {
     }
 
     private int matchRank(AppEntry a, String q) {
-        String lb = a.label != null ? a.label.toLowerCase(Locale.ROOT) : "";
-        if (lb.startsWith(q)) return 0;
-        if (a.iniPy.startsWith(q)) return 1;
-        if (a.t9Digits.startsWith(q)) return 2;
-        if (a.fullPy.startsWith(q)) return 3;
-        if (lb.contains(q)) return 4;
-        if (a.iniPy.contains(q)) return 5;
-        if (a.fullPy.contains(q)) return 6;
-        if (a.component != null && a.component.getPackageName().toLowerCase(Locale.ROOT).contains(q)) return 7;
-        return -1;
+        if (a == null) return -1;
+        String pkg = a.component != null ? a.component.getPackageName() : "";
+        return AppSearchEngine.matchRank(a.label, a.iniPy, a.fullPy, a.t9Digits, a.t9Full, pkg, q);
     }
 
-    /** 搜索命中词高亮：支持直接子串匹配与拼音首字母位置映射高亮（theme.accent + 粗体）。 */
+    /** 搜索命中词高亮：复用 AppSearchEngine 纯逻辑区间映射（theme.accent + 粗体）。 */
     private CharSequence buildHighlightedLabel(String label, String cleanQuery) {
-        if (label == null || cleanQuery == null || cleanQuery.isEmpty()) return label;
-        String lower = label.toLowerCase(Locale.ROOT);
-        int idx = lower.indexOf(cleanQuery);
-        if (idx >= 0) {
-            SpannableString ss = new SpannableString(label);
-            int end = Math.min(label.length(), idx + cleanQuery.length());
-            ss.setSpan(new ForegroundColorSpan(theme.accent), idx, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            ss.setSpan(new StyleSpan(Typeface.BOLD), idx, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            return ss;
-        }
-        // 拼音首字母精确映射高亮（例如输入 wx 高亮「微信」）
-        StringBuilder iniBuf = new StringBuilder();
-        List<Integer> charPos = new ArrayList<>();
-        boolean wordStart = true;
-        for (int i = 0; i < label.length(); i++) {
-            char ch = label.charAt(i);
-            String py = PinyinEngine.charToPinyin(ch);
-            if (py != null && !py.isEmpty()) {
-                iniBuf.append(py.charAt(0));
-                charPos.add(i);
-                wordStart = true;
-            } else if (Character.isLetterOrDigit(ch)) {
-                if (wordStart || Character.isUpperCase(ch)) {
-                    iniBuf.append(Character.toLowerCase(ch));
-                    charPos.add(i);
-                }
-                wordStart = false;
-            } else {
-                wordStart = true;
+        List<int[]> ranges = AppSearchEngine.findHighlightRanges(label, cleanQuery);
+        if (ranges.isEmpty()) return label;
+        SpannableString ss = new SpannableString(label);
+        for (int[] r : ranges) {
+            int s = Math.max(0, Math.min(label.length(), r[0]));
+            int e = Math.max(s, Math.min(label.length(), r[1]));
+            if (e > s) {
+                ss.setSpan(new ForegroundColorSpan(theme.accent), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
         }
-        int iniIdx = iniBuf.toString().indexOf(cleanQuery);
-        if (iniIdx >= 0 && iniIdx + cleanQuery.length() <= charPos.size()) {
-            SpannableString ss = new SpannableString(label);
-            for (int k = 0; k < cleanQuery.length(); k++) {
-                int p = charPos.get(iniIdx + k);
-                ss.setSpan(new ForegroundColorSpan(theme.accent), p, p + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                ss.setSpan(new StyleSpan(Typeface.BOLD), p, p + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-            return ss;
-        }
-        return label;
+        return ss;
     }
 
     // ---------- 第一页常用应用流与全部应用流渲染适配器 ----------
     private float getRowSpacingMultiplier() {
-        int d = prefs.getInt(K_ROW_DENSITY, 1);
+        int d = prefsStore != null ? prefsStore.getRowDensity() : prefs.getInt(K_ROW_DENSITY, 1);
         return d == 0 ? 0.72f : d == 2 ? 1.35f : 1.0f;
+    }
+
+    private Drawable cloneFavCardBackground(boolean hasNotif) {
+        GradientDrawable base = hasNotif ? cachedFavCardNotif : cachedFavCardNormal;
+        if (base == null) return null;
+        Drawable.ConstantState cs = base.getConstantState();
+        return cs != null ? cs.newDrawable(getResources()).mutate() : base;
+    }
+
+    private static final class ShortcutRowHolder {
+        final ImageView icon;
+        final TextView title;
+        final TextView sub;
+        ShortcutRowHolder(ImageView icon, TextView title, TextView sub) {
+            this.icon = icon;
+            this.title = title;
+            this.sub = sub;
+        }
+    }
+
+    private static final class FolderRowHolder {
+        final ImageView icon;
+        final TextView title;
+        final TextView sub;
+        final View dot;
+        boolean favCardApplied = false;
+        FolderRowHolder(ImageView icon, TextView title, TextView sub, View dot) {
+            this.icon = icon;
+            this.title = title;
+            this.sub = sub;
+            this.dot = dot;
+        }
+    }
+
+    private static final class AppRowHolder {
+        final LinearLayout cardRow;
+        final ImageView iconView;
+        final TextView titleView;
+        final TextView subNotifView;
+        final View popupIndicator;
+        final View unreadBadge;
+        AppEntry boundApp;
+        int favCardState = -1; // -1 none, 0 normal, 1 notif
+        AppRowHolder(LinearLayout cardRow, ImageView iconView, TextView titleView,
+                     TextView subNotifView, View popupIndicator, View unreadBadge) {
+            this.cardRow = cardRow;
+            this.iconView = iconView;
+            this.titleView = titleView;
+            this.subNotifView = subNotifView;
+            this.popupIndicator = popupIndicator;
+            this.unreadBadge = unreadBadge;
+        }
     }
 
     final class StreamAdapter extends BaseAdapter {
@@ -3558,48 +3445,45 @@ public class MainActivity extends Activity {
                     : "";
 
             if (row.type == StreamRow.TYPE_SHORTCUT_RESULT) {
-                LinearLayout rowView = convertView instanceof LinearLayout && "sc_row".equals(convertView.getTag())
-                        ? (LinearLayout) convertView : null;
-                ImageView iv;
-                TextView t1, t2;
-                if (rowView == null) {
+                LinearLayout rowView;
+                ShortcutRowHolder h;
+                if (convertView instanceof LinearLayout && convertView.getTag() instanceof ShortcutRowHolder) {
+                    rowView = (LinearLayout) convertView;
+                    h = (ShortcutRowHolder) convertView.getTag();
+                } else {
                     rowView = new LinearLayout(MainActivity.this);
-                    rowView.setTag("sc_row");
                     rowView.setOrientation(LinearLayout.HORIZONTAL);
                     rowView.setGravity(Gravity.CENTER_VERTICAL);
                     rowView.setPadding(dp(4), dp(8), dp(12), dp(8));
 
-                    iv = new ImageView(MainActivity.this);
+                    ImageView iv = new ImageView(MainActivity.this);
                     LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(34), dp(34));
                     ilp.rightMargin = dp(13);
                     rowView.addView(iv, ilp);
 
                     LinearLayout col = new LinearLayout(MainActivity.this);
                     col.setOrientation(LinearLayout.VERTICAL);
-                    t1 = new TextView(MainActivity.this);
+                    TextView t1 = new TextView(MainActivity.this);
                     t1.setSingleLine(true);
                     t1.setEllipsize(TextUtils.TruncateAt.END);
-                    t2 = new TextView(MainActivity.this);
+                    TextView t2 = new TextView(MainActivity.this);
                     t2.setSingleLine(true);
                     t2.setEllipsize(TextUtils.TruncateAt.END);
                     col.addView(t1);
                     col.addView(t2);
                     rowView.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                } else {
-                    iv = (ImageView) rowView.getChildAt(0);
-                    LinearLayout col = (LinearLayout) rowView.getChildAt(1);
-                    t1 = (TextView) col.getChildAt(0);
-                    t2 = (TextView) col.getChildAt(1);
+                    h = new ShortcutRowHolder(iv, t1, t2);
+                    rowView.setTag(h);
                 }
-                if (row.app != null) iv.setImageDrawable(getShapedIcon(row.app));
-                t1.setText(cleanSearchQ.isEmpty() ? row.text : buildHighlightedLabel(row.text, cleanSearchQ));
-                t1.setTextColor(theme.textPrimary);
-                t1.setTypeface(typeface);
-                t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(14.5f));
-                t2.setText(row.app != null ? (row.app.label + " · 快捷方式") : "应用快捷方式");
-                t2.setTextColor(theme.accent);
-                t2.setTypeface(typeface);
-                t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.5f));
+                if (row.app != null) h.icon.setImageDrawable(getShapedIcon(row.app));
+                h.title.setText(cleanSearchQ.isEmpty() ? row.text : buildHighlightedLabel(row.text, cleanSearchQ));
+                h.title.setTextColor(theme.textPrimary);
+                h.title.setTypeface(typeface);
+                h.title.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(14.5f));
+                h.sub.setText(row.app != null ? (row.app.label + " · 快捷方式") : "应用快捷方式");
+                h.sub.setTextColor(theme.accent);
+                h.sub.setTypeface(typeface);
+                h.sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.5f));
                 rowView.setOnClickListener(v -> {
                     if (row.shortcut != null) startSearchShortcut(row.shortcut, row.app);
                 });
@@ -3607,37 +3491,36 @@ public class MainActivity extends Activity {
             }
 
             if (row.type == StreamRow.TYPE_FOLDER) {
-                LinearLayout rowView = convertView instanceof LinearLayout && "folder_row".equals(convertView.getTag())
-                        ? (LinearLayout) convertView : null;
-                ImageView iv;
-                TextView t1, t2;
-                View dot;
-                if (rowView == null) {
+                LinearLayout rowView;
+                FolderRowHolder h;
+                if (convertView instanceof LinearLayout && convertView.getTag() instanceof FolderRowHolder) {
+                    rowView = (LinearLayout) convertView;
+                    h = (FolderRowHolder) convertView.getTag();
+                } else {
                     rowView = new LinearLayout(MainActivity.this);
-                    rowView.setTag("folder_row");
                     rowView.setOrientation(LinearLayout.HORIZONTAL);
                     rowView.setGravity(Gravity.CENTER_VERTICAL);
                     rowView.setClipChildren(false);
                     rowView.setClipToPadding(false);
 
-                    iv = new ImageView(MainActivity.this);
+                    ImageView iv = new ImageView(MainActivity.this);
                     LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(40), dp(40));
                     ilp.rightMargin = dp(15);
                     rowView.addView(iv, ilp);
 
                     LinearLayout col = new LinearLayout(MainActivity.this);
                     col.setOrientation(LinearLayout.VERTICAL);
-                    t1 = new TextView(MainActivity.this);
+                    TextView t1 = new TextView(MainActivity.this);
                     t1.setSingleLine(true);
                     t1.setEllipsize(TextUtils.TruncateAt.END);
-                    t2 = new TextView(MainActivity.this);
+                    TextView t2 = new TextView(MainActivity.this);
                     t2.setSingleLine(true);
                     t2.setEllipsize(TextUtils.TruncateAt.END);
                     col.addView(t1);
                     col.addView(t2);
                     rowView.addView(col, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-                    dot = new View(MainActivity.this);
+                    View dot = new View(MainActivity.this);
                     GradientDrawable dbg = new GradientDrawable();
                     dbg.setShape(GradientDrawable.OVAL);
                     dbg.setColor(theme.accent);
@@ -3645,18 +3528,14 @@ public class MainActivity extends Activity {
                     LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(7), dp(7));
                     dlp.leftMargin = dp(8);
                     rowView.addView(dot, dlp);
-                } else {
-                    iv = (ImageView) rowView.getChildAt(0);
-                    LinearLayout col = (LinearLayout) rowView.getChildAt(1);
-                    t1 = (TextView) col.getChildAt(0);
-                    t2 = (TextView) col.getChildAt(1);
-                    dot = rowView.getChildAt(2);
+
+                    h = new FolderRowHolder(iv, t1, t2, dot);
+                    rowView.setTag(h);
                 }
 
                 JSONObject fo = getFoldersArray().optJSONObject(row.folderIdx);
                 JSONArray appsArr = fo != null ? fo.optJSONArray("apps") : null;
                 boolean tapLaunchFirst = fo != null && fo.optBoolean("tapLaunchFirst", false);
-                List<Drawable> memberIcons = new ArrayList<>();
                 AppEntry firstValidApp = null;
                 boolean anyUnread = false;
                 int cnt = appsArr != null ? appsArr.length() : 0;
@@ -3664,59 +3543,71 @@ public class MainActivity extends Activity {
                     AppEntry ma = findAppByKey(appsArr.optString(i));
                     if (ma != null) {
                         if (firstValidApp == null) firstValidApp = ma;
-                        if (memberIcons.size() < 4) {
-                            Drawable d = getShapedIcon(ma);
-                            if (d != null) memberIcons.add(d);
-                        }
-                        if (ma.component != null && NotificationHubService.activePackages.contains(ma.component.getPackageName())) {
+                        if (!anyUnread && ma.component != null
+                                && NotificationHubService.activePackages.contains(ma.component.getPackageName())) {
                             anyUnread = true;
                         }
                     }
                 }
-                boolean showIcons = prefs.getBoolean(K_SHOW_ICONS, true);
-                iv.setVisibility(showIcons ? View.VISIBLE : View.GONE);
+                boolean showIcons = prefsStore.isShowIcons();
+                h.icon.setVisibility(showIcons ? View.VISIBLE : View.GONE);
                 if (showIcons) {
                     StringBuilder fk = new StringBuilder();
-                    fk.append(theme.isLight ? 'L' : 'D').append(':').append(prefs.getInt(K_ICON_SHAPE, 0))
-                            .append(':').append(prefs.getString(K_ICON_PACK, "")).append(':').append(row.folderIdx);
+                    fk.append(theme.isLight ? 'L' : 'D').append(':')
+                            .append(prefsStore.getIconShape(ICON_SHAPES.length))
+                            .append(':').append(prefsStore.getIconPackPkg()).append(':').append(row.folderIdx);
                     for (int i = 0; i < Math.min(4, cnt); i++) {
                         fk.append('|').append(appsArr.optString(i));
                     }
                     String cacheKey = fk.toString();
-                    Drawable cachedFolder = folderIconCache.get(cacheKey);
+                    Drawable cachedFolder = iconShaper.getCachedFolderIcon(cacheKey);
                     if (cachedFolder == null) {
+                        List<Drawable> memberIcons = new ArrayList<>(4);
+                        for (int i = 0; i < cnt && memberIcons.size() < 4; i++) {
+                            AppEntry ma = findAppByKey(appsArr.optString(i));
+                            if (ma != null) {
+                                Drawable d = getShapedIcon(ma);
+                                if (d != null) memberIcons.add(d);
+                            }
+                        }
                         cachedFolder = IconPackManager.createFolderIcon(MainActivity.this, memberIcons, Math.max(88, dp(44)), theme);
-                        folderIconCache.put(cacheKey, cachedFolder);
+                        iconShaper.putCachedFolderIcon(cacheKey, cachedFolder);
                     }
-                    iv.setImageDrawable(cachedFolder);
+                    h.icon.setImageDrawable(cachedFolder);
                 }
-                t1.setText(row.text);
-                t1.setTextColor(theme.textPrimary);
-                t1.setTypeface(typeface);
-                t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(15.5f));
-                t1.setShadowLayer(theme.isLight ? dp(1.0f) : dp(2.2f), 0f, dp(0.6f), theme.isLight ? 0x20FFFFFF : 0x48000000);
+                h.title.setText(row.text);
+                h.title.setTextColor(theme.textPrimary);
+                h.title.setTypeface(typeface);
+                h.title.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(15.5f));
+                h.title.setShadowLayer(theme.isLight ? dp(1.0f) : dp(2.2f), 0f, dp(0.6f), theme.isLight ? 0x20FFFFFF : 0x48000000);
                 if (cnt == 0) {
-                    t2.setText("空文件夹 · 长按选应用");
-                    t2.setVisibility(View.VISIBLE);
+                    h.sub.setText("空文件夹 · 长按选应用");
+                    h.sub.setVisibility(View.VISIBLE);
                 } else if (tapLaunchFirst) {
-                    t2.setText("轻点直开 · " + cnt + " 项");
-                    t2.setVisibility(View.VISIBLE);
+                    h.sub.setText("轻点直开 · " + cnt + " 项");
+                    h.sub.setVisibility(View.VISIBLE);
                 } else {
-                    t2.setVisibility(View.GONE);
+                    h.sub.setVisibility(View.GONE);
                 }
-                t2.setTextColor(theme.textSecondary);
-                t2.setTypeface(typeface);
-                t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.4f));
-                dot.setVisibility(anyUnread ? View.VISIBLE : View.GONE);
+                h.sub.setTextColor(theme.textSecondary);
+                h.sub.setTypeface(typeface);
+                h.sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.4f));
+                h.dot.setVisibility(anyUnread ? View.VISIBLE : View.GONE);
 
                 float mul = getRowSpacingMultiplier();
-                int vPad = dp(8.5f * mul);
-                rowView.setPadding(dp(2), vPad, dp(12), vPad);
-                if (prefs.getBoolean(K_FAV_CARDS, false)) {
-                    rowView.setBackground(cachedFavCardNormal);
+                if (prefsStore.isFavCards()) {
+                    if (!h.favCardApplied) {
+                        rowView.setBackground(cloneFavCardBackground(false));
+                        h.favCardApplied = true;
+                    }
                     rowView.setPadding(dp(10), dp(6.5f * mul), dp(14), dp(6.5f * mul));
                 } else {
-                    rowView.setBackground(null);
+                    if (h.favCardApplied) {
+                        rowView.setBackground(null);
+                        h.favCardApplied = false;
+                    }
+                    int vPad = dp(8.5f * mul);
+                    rowView.setPadding(dp(2), vPad, dp(12), vPad);
                 }
                 final int fIdx = row.folderIdx;
                 final AppEntry fFirst = firstValidApp;
@@ -3750,44 +3641,33 @@ public class MainActivity extends Activity {
 
             boolean isFav = (row.type == StreamRow.TYPE_FAV_APP);
             LinearLayout outerWrap;
-            LinearLayout cardRow;
-            ImageView iconView;
-            TextView titleView, subNotifView;
-            View popupIndicator;
-            View unreadBadge;
+            AppRowHolder h;
 
-            if (convertView instanceof LinearLayout && "app_row_v2".equals(convertView.getTag())) {
+            if (convertView instanceof LinearLayout && convertView.getTag() instanceof AppRowHolder) {
                 outerWrap = (LinearLayout) convertView;
-                cardRow = (LinearLayout) outerWrap.getChildAt(0);
-                iconView = (ImageView) cardRow.getChildAt(0);
-                LinearLayout textCol = (LinearLayout) cardRow.getChildAt(1);
-                titleView = (TextView) textCol.getChildAt(0);
-                subNotifView = (TextView) textCol.getChildAt(1);
-                popupIndicator = cardRow.getChildAt(2);
-                unreadBadge = cardRow.getChildAt(3);
+                h = (AppRowHolder) convertView.getTag();
             } else {
                 outerWrap = new LinearLayout(MainActivity.this);
                 outerWrap.setOrientation(LinearLayout.VERTICAL);
                 outerWrap.setClipChildren(false);
                 outerWrap.setClipToPadding(false);
-                outerWrap.setTag("app_row_v2");
 
-                cardRow = new LinearLayout(MainActivity.this);
+                LinearLayout cardRow = new LinearLayout(MainActivity.this);
                 cardRow.setOrientation(LinearLayout.HORIZONTAL);
                 cardRow.setGravity(Gravity.CENTER_VERTICAL);
                 cardRow.setClipChildren(false);
                 cardRow.setClipToPadding(false);
 
-                iconView = new ImageView(MainActivity.this);
+                ImageView iconView = new ImageView(MainActivity.this);
                 LinearLayout textCol = new LinearLayout(MainActivity.this);
                 textCol.setOrientation(LinearLayout.VERTICAL);
 
-                titleView = new TextView(MainActivity.this);
+                TextView titleView = new TextView(MainActivity.this);
                 titleView.setMaxLines(2);
                 titleView.setHorizontallyScrolling(false);
                 titleView.setEllipsize(TextUtils.TruncateAt.END);
 
-                subNotifView = new TextView(MainActivity.this);
+                TextView subNotifView = new TextView(MainActivity.this);
                 subNotifView.setMaxLines(1);
                 subNotifView.setHorizontallyScrolling(false);
                 subNotifView.setEllipsize(TextUtils.TruncateAt.END);
@@ -3795,11 +3675,11 @@ public class MainActivity extends Activity {
                 textCol.addView(titleView);
                 textCol.addView(subNotifView);
 
-                popupIndicator = new PopupChevronView(MainActivity.this, theme.textSecondary, dpUnit);
+                View popupIndicator = new PopupChevronView(MainActivity.this, theme.textSecondary, dpUnit);
                 LinearLayout.LayoutParams chevLp = new LinearLayout.LayoutParams(dp(10), dp(12));
                 chevLp.leftMargin = dp(6);
 
-                unreadBadge = new View(MainActivity.this);
+                View unreadBadge = new View(MainActivity.this);
                 GradientDrawable dotBg = new GradientDrawable();
                 dotBg.setShape(GradientDrawable.OVAL);
                 dotBg.setColor(theme.accent);
@@ -3813,25 +3693,27 @@ public class MainActivity extends Activity {
                 dotLp.leftMargin = dp(8);
                 cardRow.addView(unreadBadge, dotLp);
 
+                h = new AppRowHolder(cardRow, iconView, titleView, subNotifView, popupIndicator, unreadBadge);
+                outerWrap.setTag(h);
+
                 final LinearLayout rowAnchor = outerWrap;
+                final AppRowHolder holderRef = h;
                 cardRow.setOnClickListener(v -> {
                     if (isWaveScrubbing || (SystemClock.uptimeMillis() - lastWaveReleaseMs) < 220L) {
                         return;
                     }
-                    Object tag = v.getTag();
-                    if (!(tag instanceof AppEntry)) return;
+                    if (holderRef.boundApp == null) return;
                     v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(55).withLayer()
                             .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(90).withLayer().start())
                             .start();
-                    launchApp((AppEntry) tag, v);
+                    launchApp(holderRef.boundApp, v);
                 });
                 cardRow.setOnLongClickListener(v -> {
                     if (isWaveScrubbing) return true;
-                    Object tag = v.getTag();
-                    if (!(tag instanceof AppEntry)) return true;
+                    if (holderRef.boundApp == null) return true;
                     v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     if (popupController != null) {
-                        popupController.showAppPopup(rowAnchor, (AppEntry) tag, true);
+                        popupController.showAppPopup(rowAnchor, holderRef.boundApp, true);
                     }
                     return true;
                 });
@@ -3841,52 +3723,52 @@ public class MainActivity extends Activity {
             }
 
             final AppEntry app = row.app;
-            cardRow.setTag(app);
+            h.boundApp = app;
 
-            boolean showIcons = prefs.getBoolean(K_SHOW_ICONS, true);
+            boolean showIcons = prefsStore.isShowIcons();
             int iconBaseDp = isFav ? 40 : 35;
             int iconSize = dp(iconBaseDp * Math.min(textScale, 1.15f));
             int iconRightMargin = dp(isFav ? 15 : 13);
-            ViewGroup.LayoutParams curIlp = iconView.getLayoutParams();
+            ViewGroup.LayoutParams curIlp = h.iconView.getLayoutParams();
             if (!(curIlp instanceof LinearLayout.LayoutParams)
                     || curIlp.width != iconSize
                     || curIlp.height != iconSize
                     || ((LinearLayout.LayoutParams) curIlp).rightMargin != iconRightMargin) {
                 LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(iconSize, iconSize);
                 ilp.rightMargin = iconRightMargin;
-                iconView.setLayoutParams(ilp);
+                h.iconView.setLayoutParams(ilp);
             }
-            iconView.setImageDrawable(getShapedIcon(app));
-            iconView.setVisibility(showIcons ? View.VISIBLE : View.GONE);
+            h.iconView.setImageDrawable(getShapedIcon(app));
+            h.iconView.setVisibility(showIcons ? View.VISIBLE : View.GONE);
 
             boolean isGroupActive = highlightedGroup != 0 && !isFav && app.groupChar == highlightedGroup;
             boolean isDimmed = highlightedGroup != 0 && !isFav && !isGroupActive;
 
-            titleView.setTextColor(theme.textPrimary);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(isFav ? 15.5f : 14.5f));
-            titleView.setLetterSpacing(0.01f);
-            titleView.setTypeface(isGroupActive ? boldTypeface : typeface);
-            titleView.setShadowLayer(
+            h.titleView.setTextColor(theme.textPrimary);
+            h.titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(isFav ? 15.5f : 14.5f));
+            h.titleView.setLetterSpacing(0.01f);
+            h.titleView.setTypeface(isGroupActive ? boldTypeface : typeface);
+            h.titleView.setShadowLayer(
                     theme.isLight ? dp(1.0f) : dp(2.2f),
                     0f,
                     dp(0.6f),
                     theme.isLight ? 0x20FFFFFF : 0x48000000);
-            titleView.setText(cleanSearchQ.isEmpty() ? app.label : buildHighlightedLabel(app.label, cleanSearchQ));
+            h.titleView.setText(cleanSearchQ.isEmpty() ? app.label : buildHighlightedLabel(app.label, cleanSearchQ));
 
             String pkg = app.component != null ? app.component.getPackageName() : "";
-            boolean useFavCards = isFav && prefs.getBoolean(K_FAV_CARDS, false);
+            boolean useFavCards = isFav && prefsStore.isFavCards();
             boolean hasUnread = !pkg.isEmpty() && NotificationHubService.activePackages.contains(pkg);
             boolean hasPopupChildren = isFav && hasAppPopupChildren(app.idKey);
             int screenW = cachedScreenW > 0 ? cachedScreenW : getResources().getDisplayMetrics().widthPixels;
             int reservedW = dp(38 + 24 + (showIcons ? (iconBaseDp * Math.min(textScale, 1.15f) + 14) : 0)
                     + (useFavCards ? 28 : 12) + (hasUnread ? 15 : 0) + (hasPopupChildren ? 16 : 0));
             int availTextW = Math.max(dp(210), screenW - reservedW);
-            titleView.setMaxWidth(availTextW);
-            subNotifView.setMaxWidth(availTextW);
+            h.titleView.setMaxWidth(availTextW);
+            h.subNotifView.setMaxWidth(availTextW);
 
             outerWrap.setAlpha(isDimmed ? 0.30f : 1.0f);
 
-            NotificationHubService.NotifItem notif = (!pkg.isEmpty() && prefs.getBoolean(K_INLINE_NOTIF, true))
+            NotificationHubService.NotifItem notif = (!pkg.isEmpty() && prefsStore.isInlineNotif())
                     ? NotificationHubService.latestByPkg.get(pkg) : null;
             Integer notifCountObj = !pkg.isEmpty() ? NotificationHubService.countByPkg.get(pkg) : null;
             int notifCount = notifCountObj != null ? notifCountObj : 0;
@@ -3895,30 +3777,35 @@ public class MainActivity extends Activity {
             if (hasNotif) {
                 String extraCount = notifCount > 1 ? (" · +" + (notifCount - 1)) : "";
                 String summary = (notif.title.isEmpty() ? "" : notif.title + "：") + notif.text + extraCount;
-                subNotifView.setText(summary);
-                subNotifView.setTextColor(theme.isLight ? 0xB8141824 : 0xCCE2E8F0);
-                subNotifView.setTypeface(typeface);
-                subNotifView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.8f));
-                subNotifView.setVisibility(View.VISIBLE);
+                h.subNotifView.setText(summary);
+                h.subNotifView.setTextColor(theme.isLight ? 0xB8141824 : 0xCCE2E8F0);
+                h.subNotifView.setTypeface(typeface);
+                h.subNotifView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.8f));
+                h.subNotifView.setVisibility(View.VISIBLE);
             } else {
-                subNotifView.setVisibility(View.GONE);
+                h.subNotifView.setVisibility(View.GONE);
             }
 
-            // 已挂载 App Pop-up 子应用的首页行展示极克制微弱指示小箭头
-            popupIndicator.setVisibility(hasPopupChildren ? View.VISIBLE : View.GONE);
-            // 已有内联通知摘要时不再重复叠加圆点，保持原生 Niagara 视觉克制
-            unreadBadge.setVisibility((hasUnread && !hasNotif) ? View.VISIBLE : View.GONE);
+            h.popupIndicator.setVisibility(hasPopupChildren ? View.VISIBLE : View.GONE);
+            h.unreadBadge.setVisibility((hasUnread && !hasNotif) ? View.VISIBLE : View.GONE);
 
             float mul = getRowSpacingMultiplier();
             if (useFavCards) {
-                cardRow.setBackground(hasNotif ? cachedFavCardNotif : cachedFavCardNormal);
+                int desiredCardState = hasNotif ? 1 : 0;
+                if (h.favCardState != desiredCardState) {
+                    h.cardRow.setBackground(cloneFavCardBackground(hasNotif));
+                    h.favCardState = desiredCardState;
+                }
                 int vPad = dp(6.5f * mul);
-                cardRow.setPadding(dp(10), vPad, dp(14), vPad);
+                h.cardRow.setPadding(dp(10), vPad, dp(14), vPad);
                 outerWrap.setPadding(0, dp(2.2f * mul), dp(4), dp(2.2f * mul));
             } else {
-                cardRow.setBackground(null);
+                if (h.favCardState != -1) {
+                    h.cardRow.setBackground(null);
+                    h.favCardState = -1;
+                }
                 int vPad = dp((isFav ? 8.5f : 6.0f) * mul);
-                cardRow.setPadding(dp(2), vPad, dp(12), vPad);
+                h.cardRow.setPadding(dp(2), vPad, dp(12), vPad);
                 outerWrap.setPadding(0, 0, 0, 0);
             }
             return outerWrap;
@@ -3954,208 +3841,26 @@ public class MainActivity extends Activity {
     }
 
     // ---------- 图标重塑与设置入口 ----------
-    private JSONObject getCustomIconsJson() {
-        try { return new JSONObject(prefs.getString(K_CUSTOM_ICONS, "{}")); }
-        catch (Throwable t) { return new JSONObject(); }
-    }
-
-    private String getCustomIconSpecCached(String idKey) {
-        if (customIconsCache == null) {
-            Map<String, String> map = new HashMap<>();
-            JSONObject obj = getCustomIconsJson();
-            for (Iterator<String> it = obj.keys(); it.hasNext(); ) {
-                String k = it.next();
-                String v = obj.optString(k, "");
-                if (!v.isEmpty()) map.put(k, v);
-            }
-            customIconsCache = map;
+    private final Runnable debouncedLazyIconRefresh = () -> {
+        if (isStarted && streamAdapter != null) {
+            streamAdapter.notifyDataSetChanged();
         }
-        String val = customIconsCache.get(idKey);
-        return val != null ? val : "";
-    }
+    };
 
-    private void invalidateCustomIconsCache() {
-        customIconsCache = null;
-        folderIconCache.clear();
-    }
+    private final Runnable onLazyIconReady = () -> {
+        uiHandler.removeCallbacks(debouncedLazyIconRefresh);
+        uiHandler.postDelayed(debouncedLazyIconRefresh, 40L);
+    };
 
     Drawable getShapedIcon(AppEntry app) {
-        int shape = Math.max(0, Math.min(ICON_SHAPES.length - 1, prefs.getInt(K_ICON_SHAPE, 0)));
-        String activePack = prefs.getString(K_ICON_PACK, "");
-        String customSpec = getCustomIconSpecCached(app.idKey);
-        int modeSignature = shape * 1000003 ^ activePack.hashCode() ^ customSpec.hashCode();
-        if (app.shapedIcon != null && app.shapedMode == modeSignature) return app.shapedIcon;
-        if (app.rawIcon == null) return app.shapedIcon;
-        try {
-            int size = Math.max(96, dp(48));
-
-            // 1. 优先检查单应用自定义图标或第三方图标包
-            Drawable sourceDrawable = app.rawIcon;
-            boolean fromPack = false;
-            if (!customSpec.isEmpty() && customSpec.contains("|")) {
-                int sep = customSpec.indexOf('|');
-                Drawable cd = IconPackManager.loadDrawableByName(this, customSpec.substring(0, sep), customSpec.substring(sep + 1));
-                if (cd != null) {
-                    sourceDrawable = cd;
-                    fromPack = true;
-                }
-            } else if (!activePack.isEmpty() && app.component != null) {
-                Drawable pd = IconPackManager.resolveIconFromActivePack(this, activePack, app.component, app.rawIcon, size);
-                if (pd != null) {
-                    sourceDrawable = pd;
-                    fromPack = true;
-                }
-            }
-
-            if (shape == 8) { // 8: 极简圆点 Niagara Dots
-                app.shapedIcon = IconPackManager.createNiagaraDotIcon(this, sourceDrawable, size, theme.accent);
-                app.shapedMode = modeSignature;
-                return app.shapedIcon;
-            }
-
-            if (shape == 7 || fromPack) { // 7: 原样高清 Native 或图标包直出
-                Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-                Canvas cv = new Canvas(bmp);
-                sourceDrawable.setBounds(0, 0, size, size);
-                sourceDrawable.draw(cv);
-                app.shapedIcon = new BitmapDrawable(getResources(), bmp);
-                app.shapedMode = modeSignature;
-                return app.shapedIcon;
-            }
-
-            float pad = (shape == 5) ? size * 0.06f : size * 0.025f;
-            float inner = size - pad * 2f;
-            Path shapePath = new Path();
-            if (shape == 3) { // 3: 极简正圆 Pixel 原生圆
-                shapePath.addCircle(size * 0.5f, size * 0.5f, inner * 0.5f, Path.Direction.CW);
-            } else if (shape == 2) { // 2: 圆润灵动 One UI / HyperOS
-                buildSuperEllipsePath(shapePath, pad, inner, 0.34);
-            } else { // 0, 1, 4, 5, 6: iOS / ColorOS G2 连续超椭圆 Squircle
-                buildSuperEllipsePath(shapePath, pad, inner, 0.42);
-            }
-
-            // 1. 绘制高清原始内容位图
-            Bitmap contentBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Canvas contentCv = new Canvas(contentBmp);
-            if (sourceDrawable instanceof AdaptiveIconDrawable) {
-                AdaptiveIconDrawable ad = (AdaptiveIconDrawable) sourceDrawable;
-                int inset = Math.round(size * 0.22f);
-                Rect bounds = new Rect(-inset, -inset, size + inset, size + inset);
-                Drawable bg = ad.getBackground(), fg = ad.getForeground();
-                if (bg != null) { bg.setBounds(bounds); bg.draw(contentCv); }
-                if (fg != null) { fg.setBounds(bounds); fg.draw(contentCv); }
-            } else {
-                contentCv.drawColor(theme.isLight ? 0xFFFDFEFE : 0xFF1E293B);
-                int iconPad = Math.round(size * 0.13f);
-                sourceDrawable.setBounds(iconPad, iconPad, size - iconPad, size - iconPad);
-                sourceDrawable.draw(contentCv);
-            }
-
-            // 2. 使用 PorterDuff.SRC_IN 抗锯齿蒙版，彻底消除 clipPath 锯齿
-            Bitmap maskBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Canvas maskCv = new Canvas(maskBmp);
-            Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            maskPaint.setColor(0xFFFFFFFF);
-            maskCv.drawPath(shapePath, maskPaint);
-
-            Bitmap maskedBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Canvas maskedCv = new Canvas(maskedBmp);
-            Paint xferPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-            maskedCv.drawBitmap(maskBmp, 0f, 0f, xferPaint);
-            xferPaint.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN));
-            maskedCv.drawBitmap(contentBmp, 0f, 0f, xferPaint);
-            contentBmp.recycle();
-            maskBmp.recycle();
-
-            // 3. 流行质感后处理
-            Bitmap finalBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Canvas finalCv = new Canvas(finalBmp);
-
-            if (shape == 5) { // 5: 磨砂微立体 3D 质感（柔和投影）
-                Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                shadowPaint.setColor(0x01000000);
-                shadowPaint.setShadowLayer(size * 0.055f, 0f, size * 0.032f, 0x55000000);
-                finalCv.drawPath(shapePath, shadowPaint);
-            }
-
-            Paint drawPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-            if (shape == 6) { // 6: 极简黑白 禅意单色
-                ColorMatrix cm = new ColorMatrix();
-                cm.setSaturation(0f);
-                drawPaint.setColorFilter(new ColorMatrixColorFilter(cm));
-                drawPaint.setAlpha(232);
-            } else if (shape == 4) { // 4: 莫奈主题 Material You 柔彩
-                float r = Color.red(theme.accent) / 255f;
-                float g = Color.green(theme.accent) / 255f;
-                float b = Color.blue(theme.accent) / 255f;
-                ColorMatrix cm = new ColorMatrix(new float[]{
-                        0.299f * (0.45f + 0.55f * r), 0.587f * (0.45f + 0.55f * r), 0.114f * (0.45f + 0.55f * r), 0f, r * 36f,
-                        0.299f * (0.45f + 0.55f * g), 0.587f * (0.45f + 0.55f * g), 0.114f * (0.45f + 0.55f * g), 0f, g * 36f,
-                        0.299f * (0.45f + 0.55f * b), 0.587f * (0.45f + 0.55f * b), 0.114f * (0.45f + 0.55f * b), 0f, b * 36f,
-                        0f, 0f, 0f, 1f, 0f
-                });
-                drawPaint.setColorFilter(new ColorMatrixColorFilter(cm));
-            }
-            finalCv.drawBitmap(maskedBmp, 0f, 0f, drawPaint);
-            maskedBmp.recycle();
-
-            if (shape == 1) { // 1: 液态玻璃 Liquid Glass 26（左上高光扫光 + 通透玻璃描边）
-                Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                sheenPaint.setShader(new android.graphics.LinearGradient(
-                        0f, 0f, size * 0.85f, size * 0.85f,
-                        new int[]{0x58FFFFFF, 0x14FFFFFF, 0x00FFFFFF},
-                        new float[]{0f, 0.42f, 1f},
-                        android.graphics.Shader.TileMode.CLAMP));
-                finalCv.drawPath(shapePath, sheenPaint);
-
-                Paint glassRim = new Paint(Paint.ANTI_ALIAS_FLAG);
-                glassRim.setStyle(Paint.Style.STROKE);
-                glassRim.setStrokeWidth(Math.max(1.8f, size * 0.032f));
-                glassRim.setShader(new android.graphics.LinearGradient(
-                        0f, 0f, size, size,
-                        new int[]{0xD9FFFFFF, 0x38FFFFFF, 0x80FFFFFF},
-                        new float[]{0f, 0.55f, 1f},
-                        android.graphics.Shader.TileMode.CLAMP));
-                finalCv.drawPath(shapePath, glassRim);
-            } else if (shape == 5) { // 5: 磨砂微立体顶部高光边
-                Paint bevelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                bevelPaint.setStyle(Paint.Style.STROKE);
-                bevelPaint.setStrokeWidth(Math.max(1.5f, size * 0.028f));
-                bevelPaint.setShader(new android.graphics.LinearGradient(
-                        0f, 0f, 0f, size,
-                        0x75FFFFFF, 0x26000000,
-                        android.graphics.Shader.TileMode.CLAMP));
-                finalCv.drawPath(shapePath, bevelPaint);
-            } else {
-                Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                rimPaint.setStyle(Paint.Style.STROKE);
-                rimPaint.setStrokeWidth(Math.max(1.2f, size * 0.02f));
-                rimPaint.setColor(theme.isLight ? 0x18000000 : 0x28FFFFFF);
-                finalCv.drawPath(shapePath, rimPaint);
-            }
-
-            app.shapedIcon = new BitmapDrawable(getResources(), finalBmp);
-            app.shapedMode = modeSignature;
-            return app.shapedIcon;
-        } catch (Throwable t) {
-            return app.rawIcon;
-        }
+        if (iconShaper == null) return app != null ? app.rawIcon : null;
+        return iconShaper.getOrShapeIcon(app, theme, dpUnit, launcherApps, onLazyIconReady);
     }
 
-    private static void buildSuperEllipsePath(Path path, float offset, float span, double exp) {
-        float half = span * 0.5f;
-        float cx = offset + half;
-        float cy = offset + half;
-        int steps = 96;
-        for (int i = 0; i <= steps; i++) {
-            double ang = 2.0 * Math.PI * i / steps;
-            double ct = Math.cos(ang), st = Math.sin(ang);
-            float x = (float) (cx + half * Math.signum(ct) * Math.pow(Math.abs(ct), exp));
-            float y = (float) (cy + half * Math.signum(st) * Math.pow(Math.abs(st), exp));
-            if (i == 0) path.moveTo(x, y);
-            else path.lineTo(x, y);
+    private void shapeIconInBg(AppEntry app) {
+        if (iconShaper != null) {
+            iconShaper.shapeInBackground(app, theme, dpUnit);
         }
-        path.close();
     }
 
     private AppEntry createSettingsAppEntry() {
@@ -4185,7 +3890,6 @@ public class MainActivity extends Activity {
     }
 
     private boolean launchColorOsXiaoBu() {
-        // 1. ColorOS 专属激活 Intent (直接唤醒语音/AI 对话浮窗)
         String[] actions = new String[]{
             "heytap.intent.action.ACTIVATE_SPEECH_ASSIST",
             "com.heytap.speechassist.ACTION_START_SPEECH",
@@ -4201,7 +3905,6 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
         }
 
-        // 2. 指定小布包名启动
         String[] pkgs = new String[]{
             "com.heytap.speechassist",
             "com.coloros.speechassist",
@@ -4226,7 +3929,6 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
         }
 
-        // 3. 常见组件类名显式启动
         String[] acts = new String[]{
             "com.heytap.speechassist.launcher.speech.SpeechLauncherActivity",
             "com.heytap.speechassist.core.SpeechActivity",
@@ -4251,7 +3953,6 @@ public class MainActivity extends Activity {
         for (AppEntry a : loaded) {
             if (isXiaoBuApp(a)) return;
         }
-        // 1. 通过系统 Intent 解析小布
         try {
             Intent it = new Intent("heytap.intent.action.ACTIVATE_SPEECH_ASSIST");
             List<ResolveInfo> resolves = getPackageManager().queryIntentActivities(it, 0);
@@ -4266,16 +3967,16 @@ public class MainActivity extends Activity {
                 xb.fullPy = keys[0];
                 xb.iniPy = keys[1];
                 xb.t9Digits = keys[2];
+                xb.t9Full = keys[3];
                 xb.groupChar = PinyinEngine.groupLetter(xb.label);
                 try { xb.rawIcon = ri.loadIcon(getPackageManager()); } catch (Throwable ignored) {}
                 if (xb.rawIcon == null) xb.rawIcon = getDrawable(android.R.drawable.sym_def_app_icon);
-                getShapedIcon(xb);
+                shapeIconInBg(xb);
                 loaded.add(xb);
                 return;
             }
         } catch (Throwable ignored) {}
 
-        // 2. 通过已安装包名扫描小布
         String[] pkgs = new String[]{"com.heytap.speechassist", "com.coloros.speechassist", "com.heytap.breeno", "com.oppo.quicksearchbox"};
         for (String p : pkgs) {
             try {
@@ -4289,6 +3990,7 @@ public class MainActivity extends Activity {
                     xb.fullPy = keys[0];
                     xb.iniPy = keys[1];
                     xb.t9Digits = keys[2];
+                    xb.t9Full = keys[3];
                     xb.groupChar = PinyinEngine.groupLetter(xb.label);
                     try {
                         xb.rawIcon = pi.applicationInfo.loadIcon(getPackageManager());
@@ -4296,17 +3998,14 @@ public class MainActivity extends Activity {
                     if (xb.rawIcon == null) {
                         xb.rawIcon = getDrawable(android.R.drawable.sym_def_app_icon);
                     }
-                    getShapedIcon(xb);
+                    shapeIconInBg(xb);
                     loaded.add(xb);
                     return;
                 }
             } catch (Throwable ignored) {}
         }
 
-        // 3. 若为 OPPO / OnePlus / Realme 设备，默认添加小布助手入口
-        String mfg = (Build.MANUFACTURER != null ? Build.MANUFACTURER : "").toLowerCase(Locale.ROOT);
-        String brand = (Build.BRAND != null ? Build.BRAND : "").toLowerCase(Locale.ROOT);
-        if (mfg.contains("oppo") || mfg.contains("oneplus") || brand.contains("realme") || mfg.contains("realme")) {
+        if (ColorOsBackgroundPolicy.isOplusDevice()) {
             AppEntry xb = new AppEntry();
             xb.idKey = "virtual_xiaobu_ai";
             xb.rawLabel = "小布助手";
@@ -4315,9 +4014,10 @@ public class MainActivity extends Activity {
             xb.fullPy = keys[0];
             xb.iniPy = keys[1];
             xb.t9Digits = keys[2];
+            xb.t9Full = keys[3];
             xb.groupChar = PinyinEngine.groupLetter(xb.label);
             xb.rawIcon = getDrawable(android.R.drawable.sym_def_app_icon);
-            getShapedIcon(xb);
+            shapeIconInBg(xb);
             loaded.add(xb);
         }
     }
@@ -4325,7 +4025,6 @@ public class MainActivity extends Activity {
     private boolean launchWebShortcutAsStandalone(AppEntry app, Bundle opts) {
         if (app == null) return false;
         String label = app.label != null ? app.label : "";
-        boolean isAntiGravity = label.contains("反重力") || (app.rawLabel != null && app.rawLabel.contains("反重力"));
 
         String pkg = null;
         if (app.shortcutInfo != null) {
@@ -4346,11 +4045,7 @@ public class MainActivity extends Activity {
             }
         }
         if (targetUrl == null || targetUrl.isEmpty()) {
-            if (isAntiGravity) {
-                targetUrl = "https://antigravity.google.com";
-            } else {
-                return false;
-            }
+            return false;
         }
 
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl));
@@ -4358,12 +4053,10 @@ public class MainActivity extends Activity {
             intent.setPackage(pkg);
         }
 
-        // 🌟 1. 独立任务栈与多任务卡片隔离，确保完全独立，绝不影响再次打开主浏览器
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
 
-        // 🌟 2. Chromium / Brave PWA 独立全屏与独立应用窗口规范（隐藏地址栏与标签页）
         intent.putExtra("org.chromium.chrome.extra.LAUNCH_AS_PWA", true);
         intent.putExtra("org.chromium.chrome.browser.webapp_url", targetUrl);
         intent.putExtra("org.chromium.chrome.browser.webapp_id", targetUrl);
@@ -4371,7 +4064,6 @@ public class MainActivity extends Activity {
         intent.putExtra("org.chromium.chrome.browser.webapp_display_mode", 1);
         intent.putExtra("org.chromium.chrome.browser.theme_color", 0xFF18181B);
 
-        // 🌟 3. Chrome Custom Tabs (CCT) 独立会话规范（兜底无地址栏独立窗口）
         Bundle cctBundle = new Bundle();
         cctBundle.putBinder("android.support.customtabs.extra.SESSION", null);
         cctBundle.putBinder("androidx.browser.customtabs.extra.SESSION", null);
@@ -4450,7 +4142,7 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                // 2. 若原生快捷方式启动失败，或者属于自定义反重力/独立 Web 快捷方式，使用 PWA 独立窗口规范启动
+                // 2. 若原生快捷方式启动失败，或者属于独立 Web 快捷方式，使用 PWA 独立窗口规范启动
                 if (!launched) {
                     if (launchWebShortcutAsStandalone(app, opts)) {
                         launched = true;
@@ -4484,19 +4176,8 @@ public class MainActivity extends Activity {
     }
 
     private void recordAppLaunch(AppEntry app) {
-        try {
-            JSONObject counts = getLaunchCountsJson();
-            counts.put(app.idKey, counts.optInt(app.idKey, 0) + 1);
-            prefs.edit().putString(K_LAUNCH_COUNTS, counts.toString()).apply();
-
-            List<String> recents = getStringList(K_RECENT_KEYS);
-            recents.remove(app.idKey);
-            recents.add(0, app.idKey);
-            while (recents.size() > 12) recents.remove(recents.size() - 1);
-            putStringList(K_RECENT_KEYS, recents);
-
-            RecentAppsTracker.recordLaunch(prefs, app.idKey, System.currentTimeMillis());
-        } catch (Throwable ignored) {}
+        if (app == null || app.idKey == null || prefsStore == null) return;
+        prefsStore.recordAppLaunchBatched(app.idKey, System.currentTimeMillis());
     }
 
     // ---------- 底部毛玻璃抽屉与控制中心 ----------
@@ -4594,12 +4275,22 @@ public class MainActivity extends Activity {
     private void applyWallpaperAndThemePreset(final int styleIdx) {
         prefs.edit().putInt(K_THEME_IDX, styleIdx).apply();
         Toast.makeText(this, "已切换为「" + AuroraTheme.SHORT_PALETTE_NAMES[styleIdx] + "」并同步昼夜壁纸", Toast.LENGTH_SHORT).show();
-        AppExecutors.getInstance().computation().execute(() -> {
+        final Context appCtx = getApplicationContext();
+        final SharedPreferences sp = prefs;
+        AppExecutors.getInstance().diskIO().execute(() -> {
+            Bitmap bmp = null;
             try {
-                Bitmap bmp = AuroraBackdropView.renderAuroraWallpaper(this, styleIdx);
-                AuroraBackdropView.saveAndApplySystemWallpaper(this, bmp);
-                prefs.edit().putInt(K_WALL_STYLE_IDX, styleIdx).apply();
-            } catch (Throwable ignored) {}
+                bmp = AuroraBackdropView.renderAuroraWallpaper(appCtx, styleIdx);
+                AuroraBackdropView.saveAndApplySystemWallpaper(appCtx, bmp);
+                int phase = AuroraTheme.resolveSolarPhase(appCtx);
+                sp.edit()
+                        .putInt(K_WALL_STYLE_IDX, styleIdx)
+                        .putInt("wall_applied_phase_v3", phase)
+                        .apply();
+            } catch (Throwable ignored) {
+            } finally {
+                if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+            }
         });
         recreate();
     }
@@ -4639,14 +4330,14 @@ public class MainActivity extends Activity {
             @Override public Typeface getTypeface() { return typeface; }
             @Override public float getDp() { return dpUnit; }
             @Override public float sp(float size) { return MainActivity.this.sp(size); }
-            @Override public int getFavoritesCount() { return getStringList(K_FAVS).size(); }
-            @Override public int getHiddenCount() { return getStringList(K_HIDDEN).size(); }
+            @Override public int getFavoritesCount() { return prefsStore.getFavs().size(); }
+            @Override public int getHiddenCount() { return prefsStore.getHiddenList().size(); }
             @Override public String getCurrentIconShapeName() {
-                int idx = Math.max(0, Math.min(ICON_SHAPES.length - 1, prefs.getInt(K_ICON_SHAPE, 0)));
+                int idx = prefsStore.getIconShape(ICON_SHAPES.length);
                 return ICON_SHAPES[idx].split(" · ")[0];
             }
             @Override public String getCurrentIconPackName() {
-                String pkg = prefs.getString(K_ICON_PACK, "");
+                String pkg = prefsStore.getIconPackPkg();
                 if (pkg == null || pkg.isEmpty()) return "系统默认";
                 for (IconPackManager.PackInfo p : IconPackManager.discoverIconPacks(MainActivity.this)) {
                     if (pkg.equals(p.packageName)) return p.label;
@@ -4658,7 +4349,7 @@ public class MainActivity extends Activity {
                 return FONT_NAMES[idx];
             }
             @Override public String getCurrentDensityName() {
-                int idx = Math.max(0, Math.min(DENSITY_NAMES.length - 1, prefs.getInt(K_ROW_DENSITY, 1)));
+                int idx = Math.max(0, Math.min(DENSITY_NAMES.length - 1, prefsStore.getRowDensity()));
                 return DENSITY_NAMES[idx];
             }
             @Override public String getCurrentCoinActionName() {
@@ -4685,8 +4376,8 @@ public class MainActivity extends Activity {
                 try { startActivityForResult(pick, REQ_PICK_WALL); }
                 catch (Throwable t) { Toast.makeText(MainActivity.this, "无法打开相册", Toast.LENGTH_SHORT).show(); }
             }
-            @Override public void onDimPercentChanged(int pct) {
-                prefs.edit().putInt(K_DIM_PCT, pct).apply();
+            @Override public void onDimPercentChanged(int pct, boolean commit) {
+                if (commit) prefs.edit().putInt(K_DIM_PCT, pct).apply();
                 if (backdropView != null) backdropView.updateDimPercent(pct);
             }
             @Override public void onWallLockOnlyChanged(boolean lockOnly) {
@@ -4699,16 +4390,16 @@ public class MainActivity extends Activity {
                 if (backdropView != null) backdropView.updateAnimateFlow(on);
             }
             @Override public void showIconShapePicker() {
-                final int curShape = prefs.getInt(K_ICON_SHAPE, 0);
+                final int curShape = prefsStore.getIconShape(ICON_SHAPES.length);
                 showSingleChoiceDialog("选择图标造型", ICON_SHAPES, curShape, idx -> {
-                    prefs.edit().putInt(K_ICON_SHAPE, idx).apply();
-                    folderIconCache.clear();
+                    prefsStore.setIconShape(idx);
+                    if (iconShaper != null) iconShaper.clearFolderIconCache();
                     loadInstalledAppsAsync();
                 });
             }
             @Override public void showIconPackPicker() { showIconPackPickerDialog(); }
             @Override public void onShowIconsChanged(boolean on) {
-                prefs.edit().putBoolean(K_SHOW_ICONS, on).apply();
+                prefsStore.setShowIcons(on);
                 if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
             }
             @Override public void onOneHandGravityChanged(boolean on) {
@@ -4721,7 +4412,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onShowMediaChanged(boolean on) {
                 prefs.edit().putBoolean(K_SHOW_MEDIA, on).apply();
-                bindActiveMediaSession();
+                bindActiveMediaSessionAsync();
             }
             @Override public void onShowAgendaChanged(boolean on) {
                 prefs.edit().putBoolean(K_SHOW_AGENDA, on).apply();
@@ -4740,9 +4431,9 @@ public class MainActivity extends Activity {
                     recreate();
                 });
             }
-            @Override public void onTextScaleChanged(float scale) {
+            @Override public void onTextScaleChanged(float scale, boolean commit) {
                 textScale = scale;
-                prefs.edit().putFloat(K_TEXT_SCALE, scale).apply();
+                if (commit) prefs.edit().putFloat(K_TEXT_SCALE, scale).apply();
                 if (niagaraHeaderView != null) niagaraHeaderView.applyTextScale(scale);
                 if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
                 applyOneHandedListPadding();
@@ -4761,13 +4452,13 @@ public class MainActivity extends Activity {
                 showStatusBarModePickerDialog();
             }
             @Override public void onFavCardsChanged(boolean on) {
-                prefs.edit().putBoolean(K_FAV_CARDS, on).apply();
+                prefsStore.setFavCards(on);
                 if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
             }
             @Override public void showDensityPicker() {
-                final int curDensity = prefs.getInt(K_ROW_DENSITY, 1);
+                final int curDensity = prefsStore.getRowDensity();
                 showSingleChoiceDialog("列表疏密程度", DENSITY_NAMES, curDensity, idx -> {
-                    prefs.edit().putInt(K_ROW_DENSITY, idx).apply();
+                    prefsStore.setRowDensity(idx);
                     if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
                     applyOneHandedListPadding();
                 });
@@ -4782,7 +4473,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onWaveAdaptiveAlphaChanged(boolean adaptive) {
                 prefs.edit().putBoolean(K_WAVE_ADAPTIVE_ALPHA, adaptive).apply();
-                syncWaveBarSymbolsAndData(new HashSet<>(getStringList(K_HIDDEN)));
+                syncWaveBarSymbolsAndData(prefsStore.getHiddenSet());
             }
             @Override public void showSearchEnginePicker() {
                 showSearchEnginePickerDialog();
@@ -4797,12 +4488,6 @@ public class MainActivity extends Activity {
                     coinButton.setLayoutParams(lp);
                 }
             }
-            @Override public void onBottomDockEnabledChanged(boolean on) {
-                prefs.edit().putBoolean(K_BOTTOM_QUICK_DOCK, on).apply();
-                if (edgeQuickLaunchOverlay != null) {
-                    edgeQuickLaunchOverlay.setUserEnabled(on);
-                }
-            }
             @Override public void onPullLaunchChanged(boolean on) {
                 prefs.edit().putBoolean(K_PULL_LAUNCH, on).apply();
                 if (rightWaveBar != null) rightWaveBar.setPullLaunchEnabled(on);
@@ -4812,7 +4497,7 @@ public class MainActivity extends Activity {
                 prefs.edit().putBoolean(K_DOUBLE_TAP_LOCK, on).apply();
             }
             @Override public void onInlineNotifChanged(boolean on) {
-                prefs.edit().putBoolean(K_INLINE_NOTIF, on).apply();
+                prefsStore.setInlineNotif(on);
                 if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
             }
             @Override public void onKeepAliveChanged(boolean on) {
@@ -4851,17 +4536,14 @@ public class MainActivity extends Activity {
                     startIntentSafely(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
                 }
             }
-            @Override public void openAppDetailsSettings() {
-                startIntentSafely(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:" + getPackageName())));
-            }
             @Override public void openColorOsBackgroundSettings() {
                 if (ColorOsBackgroundPolicy.isOplusDevice()) {
                     for (Intent cand : ColorOsBackgroundPolicy.buildColorOsBackgroundIntents(getPackageName())) {
                         if (startIntentSilently(cand)) return;
                     }
                 }
-                openAppDetailsSettings();
+                startIntentSafely(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName())));
             }
             @Override public void openUsageAccessSettings() {
                 Intent direct = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS,
@@ -4887,7 +4569,7 @@ public class MainActivity extends Activity {
 
     private void showIconPackPickerDialog() {
         List<IconPackManager.PackInfo> packs = IconPackManager.discoverIconPacks(this);
-        String curPkg = prefs.getString(K_ICON_PACK, "");
+        String curPkg = prefsStore.getIconPackPkg();
         String[] labels = new String[packs.size() + 1];
         final String[] pkgs = new String[packs.size() + 1];
         labels[0] = "系统默认（应用自带图标 + 造型重塑）";
@@ -4903,17 +4585,22 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "未检测到已安装的第三方图标包 APK（支持 Nova / ADW 规范图标包）", Toast.LENGTH_LONG).show();
         }
         showSingleChoiceDialog("选择第三方图标包", labels, sel, idx -> {
-            String chosen = pkgs[idx];
-            prefs.edit().putString(K_ICON_PACK, chosen).apply();
-            IconPackManager.loadPack(MainActivity.this, chosen);
-            folderIconCache.clear();
-            loadInstalledAppsAsync();
-            Toast.makeText(MainActivity.this, "已应用图标包：" + labels[idx].split("  \\(")[0], Toast.LENGTH_SHORT).show();
+            final String chosen = pkgs[idx];
+            final String chosenName = labels[idx].split("  \\(")[0];
+            prefsStore.setIconPackPkg(chosen);
+            if (iconShaper != null) iconShaper.clearFolderIconCache();
+            AppExecutors.getInstance().diskIO().execute(() -> {
+                IconPackManager.loadPack(getApplicationContext(), chosen);
+                uiHandler.post(() -> {
+                    loadInstalledAppsAsync();
+                    Toast.makeText(MainActivity.this, "已应用图标包：" + chosenName, Toast.LENGTH_SHORT).show();
+                });
+            });
         });
     }
 
     private void showCustomAppIconDialog(final AppEntry app) {
-        String activePkg = prefs.getString(K_ICON_PACK, "");
+        String activePkg = prefsStore.getIconPackPkg();
         if (activePkg == null || activePkg.isEmpty()) {
             List<IconPackManager.PackInfo> packs = IconPackManager.discoverIconPacks(this);
             if (packs.isEmpty()) {
@@ -4936,27 +4623,19 @@ public class MainActivity extends Activity {
 
         List<TextView> btns = new ArrayList<>();
         btns.add(makeSheetButton("恢复默认图标", () -> {
-            try {
-                JSONObject ci = getCustomIconsJson();
-                ci.remove(app.idKey);
-                prefs.edit().putString(K_CUSTOM_ICONS, ci.toString()).apply();
-                invalidateCustomIconsCache();
-                app.shapedIcon = null;
-                if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
-            } catch (Throwable ignored) {}
+            prefsStore.setCustomIconSpec(app.idKey, "");
+            if (iconShaper != null) iconShaper.clearFolderIconCache();
+            app.shapedIcon = null;
+            if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
             dismiss.run();
         }));
         for (final String dName : names) {
             btns.add(makeSheetButton(dName, () -> {
-                try {
-                    JSONObject ci = getCustomIconsJson();
-                    ci.put(app.idKey, packPkg + "|" + dName);
-                    prefs.edit().putString(K_CUSTOM_ICONS, ci.toString()).apply();
-                    invalidateCustomIconsCache();
-                    app.shapedIcon = null;
-                    if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
-                    Toast.makeText(MainActivity.this, "已更换图标：" + dName, Toast.LENGTH_SHORT).show();
-                } catch (Throwable ignored) {}
+                prefsStore.setCustomIconSpec(app.idKey, packPkg + "|" + dName);
+                if (iconShaper != null) iconShaper.clearFolderIconCache();
+                app.shapedIcon = null;
+                if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
+                Toast.makeText(MainActivity.this, "已更换图标：" + dName, Toast.LENGTH_SHORT).show();
                 dismiss.run();
             }));
         }
@@ -5082,10 +4761,10 @@ public class MainActivity extends Activity {
     }
 
     private void showPickFavoritesDialog() {
-        final Set<String> hidden = new HashSet<>(getStringList(K_HIDDEN));
+        final Set<String> hidden = prefsStore.getHiddenSet();
         final List<AppEntry> candidates = new ArrayList<>();
         for (AppEntry a : allApps) if (!hidden.contains(a.idKey)) candidates.add(a);
-        final List<String> curFavs = getStringList(K_FAVS);
+        final List<String> curFavs = prefsStore.getFavs();
 
         currentSheetDialog = AppPickerSheet.showMultiSelect(
                 appPickerHost(),
@@ -5097,7 +4776,7 @@ public class MainActivity extends Activity {
                 this::showReorderFavoritesDialog,
                 "保存常用",
                 updated -> {
-                    putStringList(K_FAVS, updated);
+                    prefsStore.saveFavs(updated);
                     inAllAppsMode = false;
                     updateFirstPageExtrasVisibility();
                     rebuildStreamRows();
@@ -5106,7 +4785,7 @@ public class MainActivity extends Activity {
     }
 
     private void showReorderFavoritesDialog() {
-        final List<String> favs = getStringList(K_FAVS);
+        final List<String> favs = prefsStore.getFavs();
         currentSheetDialog = AppPickerSheet.showDragReorder(
                 appPickerHost(),
                 "调整常用应用顺序",
@@ -5114,7 +4793,7 @@ public class MainActivity extends Activity {
                 favs,
                 allApps,
                 ordered -> {
-                    putStringList(K_FAVS, ordered);
+                    prefsStore.saveFavs(ordered);
                     rebuildStreamRows();
                 });
     }
@@ -5125,31 +4804,9 @@ public class MainActivity extends Activity {
         catch (Throwable t) { return new JSONObject(); }
     }
 
-    private void invalidateAppPopupsCache() {
-        appPopupsCache = null;
-    }
-
     private List<String> getAppPopupChildKeysCached(String parentKey) {
-        if (parentKey == null || parentKey.isEmpty()) return Collections.emptyList();
-        if (appPopupsCache == null) {
-            Map<String, List<String>> map = new HashMap<>();
-            JSONObject obj = getAppPopupsJson();
-            for (Iterator<String> it = obj.keys(); it.hasNext(); ) {
-                String pk = it.next();
-                JSONArray arr = obj.optJSONArray(pk);
-                if (arr == null || arr.length() == 0) continue;
-                List<String> list = new ArrayList<>();
-                for (int i = 0; i < arr.length(); i++) {
-                    String ck = arr.optString(i, "");
-                    if (!ck.isEmpty() && !ck.equals(pk) && !list.contains(ck)) {
-                        list.add(ck);
-                    }
-                }
-                if (!list.isEmpty()) map.put(pk, list);
-            }
-            appPopupsCache = map;
-        }
-        List<String> keys = appPopupsCache.get(parentKey);
+        if (parentKey == null || parentKey.isEmpty() || prefsStore == null) return Collections.emptyList();
+        List<String> keys = prefsStore.getAppPopupsMap().get(parentKey);
         return keys != null ? keys : Collections.emptyList();
     }
 
@@ -5157,7 +4814,7 @@ public class MainActivity extends Activity {
         List<String> keys = getAppPopupChildKeysCached(parentKey);
         if (keys.isEmpty()) return false;
         for (String k : keys) {
-            if (findAppByKey(k) != null) return true;
+            if (!k.equals(parentKey) && findAppByKey(k) != null) return true;
         }
         return false;
     }
@@ -5190,7 +4847,7 @@ public class MainActivity extends Activity {
             if (next.length() == 0) obj.remove(parent.idKey);
             else obj.put(parent.idKey, next);
             prefs.edit().putString(K_APP_POPUPS, obj.toString()).apply();
-            invalidateAppPopupsCache();
+            prefsStore.invalidateAppPopupsCache();
             if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
         } catch (Throwable ignored) {}
     }
@@ -5220,7 +4877,7 @@ public class MainActivity extends Activity {
                         if (next.length() == 0) obj.remove(parent.idKey);
                         else obj.put(parent.idKey, next);
                         prefs.edit().putString(K_APP_POPUPS, obj.toString()).apply();
-                        invalidateAppPopupsCache();
+                        prefsStore.invalidateAppPopupsCache();
                         if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
                         Toast.makeText(MainActivity.this,
                                 next.length() == 0
@@ -5233,19 +4890,12 @@ public class MainActivity extends Activity {
 
     // ---------- 文件夹管理 ----------
     private JSONArray getFoldersArray() {
-        if (cachedFoldersArray != null) return cachedFoldersArray;
-        try {
-            cachedFoldersArray = new JSONArray(prefs.getString(K_FOLDERS, "[]"));
-        } catch (Throwable t) {
-            cachedFoldersArray = new JSONArray();
-        }
-        return cachedFoldersArray;
+        return prefsStore != null ? prefsStore.getFoldersArray() : new JSONArray();
     }
 
     private void saveFoldersArray(JSONArray arr) {
-        cachedFoldersArray = arr != null ? arr : new JSONArray();
-        prefs.edit().putString(K_FOLDERS, cachedFoldersArray.toString()).apply();
-        folderIconCache.clear();
+        if (prefsStore != null) prefsStore.saveFoldersArray(arr);
+        if (iconShaper != null) iconShaper.clearFolderIconCache();
         rebuildStreamRows();
     }
 
@@ -5437,15 +5087,90 @@ public class MainActivity extends Activity {
     private MediaSessionManager mediaSessionMgr;
     private MediaController activeMediaController;
     private boolean mediaListening = false;
-    private final MediaSessionManager.OnActiveSessionsChangedListener sessionChangeListener = l -> uiHandler.post(this::bindActiveMediaSession);
+    private String lastMediaPkg = "";
+    private PendingIntent lastMediaContentIntent = null;
+    private boolean lastMediaPlaying = false;
+    private final MediaSessionManager.OnActiveSessionsChangedListener sessionChangeListener =
+            l -> uiHandler.post(this::bindActiveMediaSessionAsync);
     private final MediaController.Callback mediaControllerCb = new MediaController.Callback() {
         @Override public void onPlaybackStateChanged(PlaybackState state) { updateMediaCardUi(); }
         @Override public void onMetadataChanged(MediaMetadata metadata) { updateMediaCardUi(); }
-        @Override public void onSessionDestroyed() { uiHandler.post(MainActivity.this::bindActiveMediaSession); }
+        @Override public void onSessionDestroyed() { uiHandler.post(MainActivity.this::bindActiveMediaSessionAsync); }
     };
     private final Runnable mediaProgressTicker = this::updateMediaCardUi;
 
+    private static int scoreMediaState(PlaybackState st) {
+        if (st == null) return 0;
+        int s = st.getState();
+        if (s == PlaybackState.STATE_PLAYING) return 4;
+        if (s == PlaybackState.STATE_BUFFERING || s == PlaybackState.STATE_CONNECTING) return 3;
+        if (s == PlaybackState.STATE_PAUSED) return 2;
+        if (s == PlaybackState.STATE_STOPPED || s == PlaybackState.STATE_ERROR || s == PlaybackState.STATE_NONE) return 0;
+        return 1;
+    }
+
+    private static boolean isControllerActivePlayback(PlaybackState st) {
+        if (st == null) return false;
+        int s = st.getState();
+        return s == PlaybackState.STATE_PLAYING
+                || s == PlaybackState.STATE_BUFFERING
+                || s == PlaybackState.STATE_CONNECTING;
+    }
+
+    private static boolean sameSessionToken(MediaController a, MediaController b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        try {
+            return java.util.Objects.equals(a.getSessionToken(), b.getSessionToken());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private MediaController resolveBestMediaController() {
+        ComponentName cn = new ComponentName(this, NotificationHubService.class);
+        MediaController chosen = null;
+        int bestScore = -1;
+        boolean bestHasMeta = false;
+        try {
+            if (mediaSessionMgr == null) {
+                mediaSessionMgr = (MediaSessionManager) getSystemService(MEDIA_SESSION_SERVICE);
+            }
+            if (mediaSessionMgr != null) {
+                List<MediaController> list = mediaSessionMgr.getActiveSessions(cn);
+                if (list != null) {
+                    for (MediaController mc : list) {
+                        if (mc == null) continue;
+                        int score = scoreMediaState(mc.getPlaybackState());
+                        boolean hasMeta = mc.getMetadata() != null;
+                        if (chosen == null
+                                || score > bestScore
+                                || (score == bestScore && hasMeta && !bestHasMeta)) {
+                            chosen = mc;
+                            bestScore = score;
+                            bestHasMeta = hasMeta;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        if (chosen == null) {
+            NotificationHubService.MediaNotifInfo mi = NotificationHubService.activeMediaNotif;
+            if (mi != null && mi.token != null) {
+                try {
+                    chosen = new MediaController(this, mi.token);
+                } catch (Throwable ignored) {}
+            }
+        }
+        return chosen;
+    }
+
     private void bindActiveMediaSession() {
+        bindActiveMediaSessionAsync();
+    }
+
+    private void bindActiveMediaSessionAsync() {
         if (!isStarted || niagaraHeaderView == null) return;
         if (!prefs.getBoolean(K_SHOW_MEDIA, true)) {
             detachMediaSessionListeners();
@@ -5453,34 +5178,49 @@ public class MainActivity extends Activity {
             applyOneHandedListPadding();
             return;
         }
-        ComponentName cn = new ComponentName(this, NotificationHubService.class);
-        try {
-            if (mediaSessionMgr == null) mediaSessionMgr = (MediaSessionManager) getSystemService(MEDIA_SESSION_SERVICE);
-            List<MediaController> list = mediaSessionMgr.getActiveSessions(cn);
-            if (!mediaListening) {
+        AppExecutors.getInstance().computation().execute(() -> {
+            final MediaController chosen = resolveBestMediaController();
+            uiHandler.post(() -> applyBoundMediaController(chosen));
+        });
+    }
+
+    private void bindActiveMediaSessionSyncIfNeeded() {
+        if (activeMediaController != null) return;
+        if (!prefs.getBoolean(K_SHOW_MEDIA, true)) return;
+        applyBoundMediaController(resolveBestMediaController());
+    }
+
+    private void applyBoundMediaController(MediaController chosen) {
+        if (!isStarted || niagaraHeaderView == null) return;
+        if (!prefs.getBoolean(K_SHOW_MEDIA, true)) return;
+        if (!mediaListening && mediaSessionMgr != null) {
+            try {
+                ComponentName cn = new ComponentName(this, NotificationHubService.class);
                 mediaSessionMgr.addOnActiveSessionsChangedListener(sessionChangeListener, cn, uiHandler);
                 mediaListening = true;
-            }
-            MediaController chosen = null;
-            for (MediaController mc : list) {
-                if (mc.getMetadata() == null) continue;
-                if (chosen == null) chosen = mc;
-                PlaybackState st = mc.getPlaybackState();
-                if (st != null && st.getState() == PlaybackState.STATE_PLAYING) {
-                    chosen = mc;
-                    break;
-                }
-            }
-            if (activeMediaController != chosen) {
-                if (activeMediaController != null) try { activeMediaController.unregisterCallback(mediaControllerCb); } catch (Throwable ignored) {}
-                if (chosen != null) chosen.registerCallback(mediaControllerCb, uiHandler);
-                activeMediaController = chosen;
-            }
-            updateMediaCardUi();
-        } catch (Throwable t) {
-            niagaraHeaderView.updateMedia(null, null, null, false, 0L, 0L);
-            applyOneHandedListPadding();
+            } catch (Throwable ignored) {}
         }
+        if (!sameSessionToken(activeMediaController, chosen)) {
+            if (activeMediaController != null) {
+                try { activeMediaController.unregisterCallback(mediaControllerCb); } catch (Throwable ignored) {}
+            }
+            if (chosen != null) {
+                try { chosen.registerCallback(mediaControllerCb, uiHandler); } catch (Throwable ignored) {}
+            }
+            activeMediaController = chosen;
+        }
+        if (chosen != null) {
+            String pkg = chosen.getPackageName();
+            if (!TextUtils.isEmpty(pkg)) lastMediaPkg = pkg;
+        }
+        NotificationHubService.MediaNotifInfo mi = NotificationHubService.activeMediaNotif;
+        if (mi != null) {
+            if (TextUtils.isEmpty(lastMediaPkg) && !TextUtils.isEmpty(mi.pkg)) lastMediaPkg = mi.pkg;
+            if (mi.contentIntent != null && (TextUtils.isEmpty(lastMediaPkg) || lastMediaPkg.equals(mi.pkg))) {
+                lastMediaContentIntent = mi.contentIntent;
+            }
+        }
+        updateMediaCardUi();
     }
 
     private void detachMediaSessionListeners() {
@@ -5498,48 +5238,227 @@ public class MainActivity extends Activity {
     private void updateMediaCardUi() {
         uiHandler.removeCallbacks(mediaProgressTicker);
         if (niagaraHeaderView == null) return;
+        if (!prefs.getBoolean(K_SHOW_MEDIA, true)) {
+            boolean wasVis = niagaraHeaderView.isMediaVisible();
+            niagaraHeaderView.updateMedia(null, null, null, false, 0L, 0L);
+            if (wasVis) applyOneHandedListPadding();
+            return;
+        }
         boolean wasVisible = niagaraHeaderView.isMediaVisible();
-        MediaMetadata meta = activeMediaController == null ? null : activeMediaController.getMetadata();
-        if (meta == null || TextUtils.isEmpty(meta.getString(MediaMetadata.METADATA_KEY_TITLE))) {
+        MediaController mc = activeMediaController;
+        NotificationHubService.MediaNotifInfo mi = NotificationHubService.activeMediaNotif;
+        MediaMetadata meta = null;
+        PlaybackState st = null;
+        String pkg = "";
+        if (mc != null) {
+            try { meta = mc.getMetadata(); } catch (Throwable ignored) {}
+            try { st = mc.getPlaybackState(); } catch (Throwable ignored) {}
+            try { pkg = mc.getPackageName(); } catch (Throwable ignored) {}
+        }
+        if (TextUtils.isEmpty(pkg) && mi != null && !TextUtils.isEmpty(mi.pkg)) {
+            pkg = mi.pkg;
+        }
+        if (!TextUtils.isEmpty(pkg)) {
+            lastMediaPkg = pkg;
+        }
+        if (mi != null && mi.contentIntent != null && (TextUtils.isEmpty(pkg) || pkg.equals(mi.pkg))) {
+            lastMediaContentIntent = mi.contentIntent;
+        }
+
+        // 无活跃会话且无媒体通知时隐藏媒体条
+        boolean hasMatchingNotif = mi != null && (!TextUtils.isEmpty(mi.title) || mi.token != null)
+                && (TextUtils.isEmpty(pkg) || pkg.equals(mi.pkg));
+        if (mc == null && !hasMatchingNotif) {
             niagaraHeaderView.updateMedia(null, null, null, false, 0L, 0L);
             if (wasVisible) applyOneHandedListPadding();
             return;
         }
-        String title = meta.getString(MediaMetadata.METADATA_KEY_TITLE);
-        String artist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST);
-        Bitmap art = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
-        if (art == null) art = meta.getBitmap(MediaMetadata.METADATA_KEY_ART);
-        PlaybackState st = activeMediaController.getPlaybackState();
-        boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
-        long dur = meta.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        long pos = st == null ? 0 : st.getPosition();
+
+        boolean playing = isControllerActivePlayback(st);
+        lastMediaPlaying = playing;
+
+        String title = null;
+        String artist = null;
+        Bitmap art = null;
+        long dur = 0L;
+        if (meta != null) {
+            title = meta.getString(MediaMetadata.METADATA_KEY_TITLE);
+            if (TextUtils.isEmpty(title)) title = meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+            if (TextUtils.isEmpty(title)) title = meta.getString(MediaMetadata.METADATA_KEY_ALBUM);
+            artist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST);
+            if (TextUtils.isEmpty(artist)) artist = meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
+            if (TextUtils.isEmpty(artist)) artist = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+            art = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+            if (art == null) art = meta.getBitmap(MediaMetadata.METADATA_KEY_ART);
+            if (art == null) art = meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
+            dur = meta.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        }
+        if (TextUtils.isEmpty(title) && hasMatchingNotif && !TextUtils.isEmpty(mi.title)) {
+            title = mi.title;
+        }
+        if (TextUtils.isEmpty(artist) && hasMatchingNotif && !TextUtils.isEmpty(mi.artist)) {
+            artist = mi.artist;
+        }
+        if (TextUtils.isEmpty(title)) {
+            // 仅在会话处于播放/缓冲/暂停态时使用应用名兜底，避免已停止的幽灵会话占位
+            if (scoreMediaState(st) >= 2 && !TextUtils.isEmpty(pkg)) {
+                AppEntry app = findAppByPackage(pkg);
+                title = (app != null && !TextUtils.isEmpty(app.label)) ? app.label : "正在播放媒体";
+            } else {
+                niagaraHeaderView.updateMedia(null, null, null, false, 0L, 0L);
+                if (wasVisible) applyOneHandedListPadding();
+                return;
+            }
+        }
+        if (TextUtils.isEmpty(artist)) {
+            artist = playing ? "正在播放" : "已暂停";
+        }
+
+        long pos = st == null ? 0L : st.getPosition();
         if (playing && st != null && st.getLastPositionUpdateTime() > 0) {
             pos += (long) ((SystemClock.elapsedRealtime() - st.getLastPositionUpdateTime()) * st.getPlaybackSpeed());
         }
         niagaraHeaderView.updateMedia(art, title, artist, playing, pos, dur);
         if (!wasVisible) applyOneHandedListPadding();
-        if (playing && isResumed && dur > 0) uiHandler.postDelayed(mediaProgressTicker, 1000);
+        if (playing && isResumed && dur > 0) uiHandler.postDelayed(mediaProgressTicker, 1000L);
+    }
+
+    private static void dispatchMediaButtonToController(MediaController mc, int keyCode) {
+        if (mc == null) return;
+        try {
+            long t = SystemClock.uptimeMillis();
+            mc.dispatchMediaButtonEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, keyCode, 0));
+            mc.dispatchMediaButtonEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, keyCode, 0));
+        } catch (Throwable ignored) {}
     }
 
     private void triggerMediaTransport(int which) {
-        if (activeMediaController == null) return;
-        MediaController.TransportControls tc = activeMediaController.getTransportControls();
-        PlaybackState st = activeMediaController.getPlaybackState();
-        boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
-        if (which == 0) tc.skipToPrevious();
-        else if (which == 2) tc.skipToNext();
-        else if (playing) tc.pause();
-        else tc.play();
+        bindActiveMediaSessionSyncIfNeeded();
+        int keyCode = (which == 0) ? KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                : (which == 2) ? KeyEvent.KEYCODE_MEDIA_NEXT
+                : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+
+        MediaController mc = activeMediaController;
+        if (mc != null) {
+            PlaybackState st = null;
+            try { st = mc.getPlaybackState(); } catch (Throwable ignored) {}
+            boolean playing = st != null ? isControllerActivePlayback(st) : lastMediaPlaying;
+            long actions = st != null ? st.getActions() : 0L;
+            MediaController.TransportControls tc = mc.getTransportControls();
+            try {
+                if (which == 0) {
+                    if (tc != null && (actions == 0L || (actions & PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0)) {
+                        tc.skipToPrevious();
+                    } else {
+                        dispatchMediaButtonToController(mc, KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+                    }
+                } else if (which == 2) {
+                    if (tc != null && (actions == 0L || (actions & PlaybackState.ACTION_SKIP_TO_NEXT) != 0)) {
+                        tc.skipToNext();
+                    } else {
+                        dispatchMediaButtonToController(mc, KeyEvent.KEYCODE_MEDIA_NEXT);
+                    }
+                } else {
+                    lastMediaPlaying = !playing;
+                    if (niagaraHeaderView != null) {
+                        niagaraHeaderView.setOptimisticPlaying(!playing);
+                    }
+                    if (playing) {
+                        if (tc != null && (actions == 0L || (actions & (PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE)) != 0)) {
+                            tc.pause();
+                        } else {
+                            dispatchMediaButtonToController(mc, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                        }
+                    } else {
+                        if (tc != null && (actions == 0L || (actions & (PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PLAY_PAUSE)) != 0)) {
+                            tc.play();
+                        } else {
+                            dispatchMediaButtonToController(mc, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                dispatchMediaButtonToController(mc, keyCode);
+            }
+            uiHandler.removeCallbacks(mediaProgressTicker);
+            uiHandler.postDelayed(mediaProgressTicker, 320L);
+            return;
+        }
+
+        // 兜底：无活跃 MediaController 时直接向系统音频通道派发标准媒体按键事件
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am != null) {
+                long t = SystemClock.uptimeMillis();
+                am.dispatchMediaKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, keyCode, 0));
+                am.dispatchMediaKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, keyCode, 0));
+                if (which == 1 && niagaraHeaderView != null) {
+                    lastMediaPlaying = !lastMediaPlaying;
+                    niagaraHeaderView.setOptimisticPlaying(lastMediaPlaying);
+                }
+                uiHandler.postDelayed(this::bindActiveMediaSessionAsync, 320L);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private boolean sendPendingIntentWithBal(PendingIntent pi) {
+        if (pi == null) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                ActivityOptions opts = ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(
+                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                pi.send(this, 0, null, null, null, null, opts.toBundle());
+            } else {
+                pi.send();
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private void launchMediaPlayerApp() {
-        if (activeMediaController == null) return;
-        PendingIntent pi = activeMediaController.getSessionActivity();
-        if (pi != null) {
-            try { pi.send(); return; } catch (Throwable ignored) {}
+        bindActiveMediaSessionSyncIfNeeded();
+        MediaController mc = activeMediaController;
+        NotificationHubService.MediaNotifInfo mi = NotificationHubService.activeMediaNotif;
+
+        String pkg = "";
+        if (mc != null) {
+            try { pkg = mc.getPackageName(); } catch (Throwable ignored) {}
         }
-        Intent i = getPackageManager().getLaunchIntentForPackage(activeMediaController.getPackageName());
-        if (i != null) startIntentSafely(i);
+        if (TextUtils.isEmpty(pkg)) pkg = lastMediaPkg;
+        if (TextUtils.isEmpty(pkg) && mi != null) pkg = mi.pkg;
+
+        // 1. 优先尝试 MediaSession 绑定的直达 PendingIntent（带 API 34 BAL 显式授权）
+        if (mc != null) {
+            try {
+                if (sendPendingIntentWithBal(mc.getSessionActivity())) return;
+            } catch (Throwable ignored) {}
+        }
+        // 2. 尝试媒体通知携带的 contentIntent（网易云/QQ音乐等常把直达播放页挂在通知上）
+        PendingIntent notifPi = (mi != null && mi.contentIntent != null
+                && (TextUtils.isEmpty(pkg) || pkg.equals(mi.pkg)))
+                ? mi.contentIntent : lastMediaContentIntent;
+        if (sendPendingIntentWithBal(notifPi)) return;
+
+        // 3. 通过 LauncherApps 主入口丝滑启动（复用带锚点缩放动画的 launchApp）
+        if (!TextUtils.isEmpty(pkg)) {
+            AppEntry app = findAppByPackage(pkg);
+            if (app != null) {
+                launchApp(app, niagaraHeaderView != null ? niagaraHeaderView.getMediaBarView() : null);
+                return;
+            }
+            // 4. PackageManager 兜底启动
+            try {
+                Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (startIntentSilently(i)) return;
+                }
+            } catch (Throwable ignored) {}
+        }
+        Toast.makeText(this, "未找到对应的音乐播放器应用", Toast.LENGTH_SHORT).show();
     }
 
     private long nextEventId = -1, nextEventStart, nextEventEnd;
@@ -5637,11 +5556,6 @@ public class MainActivity extends Activity {
             scheduleAppsReload(500L);
         }
         @Override public void onShortcutsChanged(String packageName, List<ShortcutInfo> shortcuts, UserHandle user) {
-            // 🚀 核心流畅度优化（120Hz 满帧回弹）：
-            // 外部应用（如微信、音乐等）退回后台时系统会频繁发送动态快捷方式更新广播。
-            // 严禁在此处立即执行全量 loadInstalledAppsAsync！
-            // 只有当存在用户固定在桌面的快捷方式 (isPinned) 发生实质变更，才在 1500ms 后静默异步更新，
-            // 彻底杜绝退出应用返回桌面时因全局重扫、排序与视图重建导致的掉帧与卡顿！
             if (shortcuts == null || shortcuts.isEmpty()) return;
             boolean hasPinned = false;
             for (ShortcutInfo s : shortcuts) {
@@ -5657,7 +5571,6 @@ public class MainActivity extends Activity {
     };
 
     private List<ShortcutInfo> queryAppShortcuts(AppEntry app) {
-        // API 25+ 才有 LauncherApps.getShortcuts；非默认桌面 / 权限收回时抛 SecurityException，统一降级为空列表
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1 || launcherApps == null
                 || app == null || app.component == null) {
             return Collections.emptyList();
@@ -5692,30 +5605,21 @@ public class MainActivity extends Activity {
 
         final EditText input = new EditText(this);
         styleGlassEditText(input, app.rawLabel);
-        input.setText(getAliasesJson().optString(app.idKey, ""));
+        input.setText(prefsStore.getAlias(app.idKey));
         input.setSingleLine(true);
         box.addView(input, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         List<TextView> btns = new ArrayList<>();
         btns.add(makeSheetButton("恢复原名", () -> {
-            try {
-                JSONObject aliases = getAliasesJson();
-                aliases.remove(app.idKey);
-                prefs.edit().putString(K_ALIASES, aliases.toString()).apply();
-                loadInstalledAppsAsync();
-            } catch (Throwable ignored) {}
+            prefsStore.setAlias(app.idKey, "");
+            loadInstalledAppsAsync();
             dismiss.run();
         }));
         TextView saveBtn = makeSheetButton("保存名称", () -> {
-            try {
-                JSONObject aliases = getAliasesJson();
-                String val = input.getText().toString().trim();
-                if (val.isEmpty()) aliases.remove(app.idKey);
-                else aliases.put(app.idKey, val);
-                prefs.edit().putString(K_ALIASES, aliases.toString()).apply();
-                loadInstalledAppsAsync();
-            } catch (Throwable ignored) {}
+            String val = input.getText().toString().trim();
+            prefsStore.setAlias(app.idKey, val);
+            loadInstalledAppsAsync();
             dismiss.run();
         });
         saveBtn.setBackground(theme.solidAccentButton(dpUnit, 14));
@@ -5760,7 +5664,7 @@ public class MainActivity extends Activity {
     }
 
     private void showHiddenAppsDialog() {
-        final List<String> hidden = getStringList(K_HIDDEN);
+        final List<String> hidden = prefsStore.getHiddenList();
         if (hidden.isEmpty()) {
             Toast.makeText(this, "当前没有隐藏的应用", Toast.LENGTH_SHORT).show();
             return;
@@ -5773,7 +5677,7 @@ public class MainActivity extends Activity {
         showSingleChoiceDialog("已隐藏的应用（点选恢复显示到桌面）", names, 0, w -> {
             final String k = hidden.get(w);
             hidden.remove(k);
-            putStringList(K_HIDDEN, hidden);
+            prefsStore.saveHidden(hidden);
             rebuildStreamRows();
             Toast.makeText(this, "已恢复显示：" + names[w], Toast.LENGTH_SHORT).show();
         });
@@ -5789,7 +5693,7 @@ public class MainActivity extends Activity {
             try {
                 JSONArray arr = new JSONArray();
                 for (AppEntry a : copy) {
-                    if (a.component == null) continue;
+                    if (a == null || a.component == null || a.isShortcut) continue;
                     JSONArray item = new JSONArray();
                     item.put(a.component.flattenToString()).put(a.userSerial).put(a.rawLabel);
                     arr.put(item);
@@ -5801,31 +5705,35 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void readDiskAppCache() {
-        try {
-            File f = appCacheFile();
-            if (!f.exists()) return;
-            byte[] buf = new byte[(int) f.length()];
-            try (InputStream in = new FileInputStream(f)) {
-                int off = 0, n;
-                while (off < buf.length && (n = in.read(buf, off, buf.length - off)) > 0) off += n;
-            }
-            JSONArray arr = new JSONArray(new String(buf, "UTF-8"));
-            List<AppEntry> cached = new ArrayList<>();
-            for (int i = 0; i < arr.length(); i++) {
-                JSONArray r = arr.getJSONArray(i);
-                ComponentName cn = ComponentName.unflattenFromString(r.getString(0));
-                UserHandle u = getUserBySerial(r.getLong(1));
-                if (cn != null && u != null) {
-                    cached.add(buildAppEntry(cn, u, r.getString(2)));
+    private void readDiskAppCacheAsync() {
+        AppExecutors.getInstance().diskIO().execute(() -> {
+            try {
+                File f = appCacheFile();
+                if (!f.exists()) return;
+                byte[] buf = new byte[(int) f.length()];
+                try (InputStream in = new FileInputStream(f)) {
+                    int off = 0, n;
+                    while (off < buf.length && (n = in.read(buf, off, buf.length - off)) > 0) off += n;
                 }
-            }
-            sortAppList(cached);
-            allApps.clear();
-            allApps.addAll(cached);
-            rebuildAllAppsIndex();
-            rebuildStreamRows();
-        } catch (Throwable ignored) {}
+                JSONArray arr = new JSONArray(new String(buf, "UTF-8"));
+                final List<AppEntry> cached = new ArrayList<>(arr.length());
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONArray r = arr.getJSONArray(i);
+                    ComponentName cn = ComponentName.unflattenFromString(r.getString(0));
+                    UserHandle u = getUserBySerial(r.getLong(1));
+                    if (cn != null && u != null) {
+                        cached.add(buildAppEntry(cn, u, r.getString(2)));
+                    }
+                }
+                sortAppList(cached);
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed() || !allApps.isEmpty()) return;
+                    allApps.addAll(cached);
+                    rebuildAllAppsIndex();
+                    rebuildStreamRows();
+                });
+            } catch (Throwable ignored) {}
+        });
     }
 
     @Override
@@ -5845,69 +5753,65 @@ public class MainActivity extends Activity {
 
         if (requestCode == REQ_PICK_WALL) {
             Toast.makeText(this, "正在应用壁纸…", Toast.LENGTH_SHORT).show();
+            final Context appCtx = getApplicationContext();
             AppExecutors.getInstance().diskIO().execute(() -> {
+                Bitmap bmp = null;
                 try {
-                    Bitmap bmp = AuroraBackdropView.decodeDownsampledBitmap(this, uri);
+                    bmp = AuroraBackdropView.decodeDownsampledBitmap(appCtx, uri);
                     if (bmp != null) {
-                        AuroraBackdropView.saveAndApplySystemWallpaper(this, bmp);
+                        AuroraBackdropView.saveAndApplySystemWallpaper(appCtx, bmp);
                         prefs.edit()
                                 .putInt(K_THEME_IDX, 7)
                                 .putInt(K_WALL_STYLE_IDX, -1)
+                                .remove("wall_applied_phase_v3")
                                 .apply();
-                        uiHandler.post(this::recreate);
+                        uiHandler.post(() -> {
+                            if (!isFinishing() && !isDestroyed()) recreate();
+                        });
                     }
                 } catch (Throwable e) {
-                    uiHandler.post(() -> Toast.makeText(this, "壁纸设置失败", Toast.LENGTH_SHORT).show());
+                    uiHandler.post(() -> Toast.makeText(MainActivity.this, "壁纸设置失败", Toast.LENGTH_SHORT).show());
+                } finally {
+                    if (bmp != null && !bmp.isRecycled()) bmp.recycle();
                 }
             });
             return;
         }
 
-        try {
-            if (requestCode == REQ_EXPORT_JSON) {
-                JSONObject root = new JSONObject();
-                root.put("launcher", "NiagaraLocal");
-                root.put("version", 110);
-                JSONObject pObj = new JSONObject();
-                for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
-                    Object v = entry.getValue();
-                    JSONObject node = new JSONObject();
-                    node.put("t", v instanceof Boolean ? "b" : v instanceof Integer ? "i" : v instanceof Float ? "f" : v instanceof Long ? "l" : "s");
-                    node.put("v", v instanceof Float ? (double) (Float) v : v);
-                    pObj.put(entry.getKey(), node);
+        if (requestCode == REQ_EXPORT_JSON) {
+            final Map<String, ?> snapshot = new HashMap<>(prefs.getAll());
+            AppExecutors.getInstance().diskIO().execute(() -> {
+                try {
+                    String json = LauncherPrefsStore.encodeBackupJson(snapshot);
+                    try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out == null) throw new IllegalStateException("无法写入目标文件");
+                        out.write(json.getBytes("UTF-8"));
+                    }
+                    uiHandler.post(() -> Toast.makeText(MainActivity.this, "备份已导出到本地文件", Toast.LENGTH_SHORT).show());
+                } catch (Throwable e) {
+                    uiHandler.post(() -> Toast.makeText(MainActivity.this, "导出失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
                 }
-                root.put("prefs", pObj);
-                try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                    out.write(root.toString(2).getBytes("UTF-8"));
+            });
+        } else if (requestCode == REQ_IMPORT_JSON) {
+            AppExecutors.getInstance().diskIO().execute(() -> {
+                try {
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                    try (InputStream in = getContentResolver().openInputStream(uri)) {
+                        if (in == null) throw new IllegalStateException("无法读取备份文件");
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                    }
+                    prefsStore.applyBackupJson(bo.toString("UTF-8"));
+                    uiHandler.post(() -> {
+                        if (iconShaper != null) iconShaper.clearFolderIconCache();
+                        Toast.makeText(MainActivity.this, "配置已导入", Toast.LENGTH_SHORT).show();
+                        if (!isFinishing() && !isDestroyed()) recreate();
+                    });
+                } catch (Throwable e) {
+                    uiHandler.post(() -> Toast.makeText(MainActivity.this, "导入失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
                 }
-                Toast.makeText(this, "备份已导出到本地文件", Toast.LENGTH_SHORT).show();
-            } else if (requestCode == REQ_IMPORT_JSON) {
-                ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                try (InputStream in = getContentResolver().openInputStream(uri)) {
-                    byte[] buf = new byte[4096];
-                    int n;
-                    while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-                }
-                JSONObject root = new JSONObject(bo.toString("UTF-8"));
-                JSONObject pObj = root.getJSONObject("prefs");
-                SharedPreferences.Editor ed = prefs.edit().clear();
-                for (Iterator<String> it = pObj.keys(); it.hasNext(); ) {
-                    String k = it.next();
-                    JSONObject node = pObj.getJSONObject(k);
-                    String t = node.getString("t");
-                    if ("b".equals(t)) ed.putBoolean(k, node.getBoolean("v"));
-                    else if ("i".equals(t)) ed.putInt(k, node.getInt("v"));
-                    else if ("f".equals(t)) ed.putFloat(k, (float) node.getDouble("v"));
-                    else if ("l".equals(t)) ed.putLong(k, node.getLong("v"));
-                    else ed.putString(k, node.getString("v"));
-                }
-                ed.apply();
-                cachedFoldersArray = null;
-                Toast.makeText(this, "配置已导入", Toast.LENGTH_SHORT).show();
-                recreate();
-            }
-        } catch (Throwable e) {
-            Toast.makeText(this, "操作失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+            });
         }
     }
 
@@ -5922,6 +5826,7 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQ_WEATHER_LOC) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 Toast.makeText(this, "已授权，正在同步实时天气...", Toast.LENGTH_SHORT).show();
+                WeatherSyncEngine.refreshSolarLocationAsync(this);
                 WeatherSyncEngine.fetchWeatherAsync(this, true, s -> refreshWeatherPill());
             } else {
                 Toast.makeText(this, "未授予位置权限，可开启通知读取同步系统天气", Toast.LENGTH_SHORT).show();
@@ -5936,6 +5841,7 @@ public class MainActivity extends Activity {
             android.window.OnBackAnimationCallback cb = new android.window.OnBackAnimationCallback() {
                 @Override
                 public void onBackStarted(android.window.BackEvent backEvent) {
+                    if (popupController != null && popupController.isShowing()) return;
                     if ((inAllAppsMode || searchActive) && streamListView != null) {
                         streamListView.setPivotX(streamListView.getWidth() * 0.5f);
                         streamListView.setPivotY(streamListView.getHeight() * 0.5f);
@@ -5943,6 +5849,7 @@ public class MainActivity extends Activity {
                 }
                 @Override
                 public void onBackProgressed(android.window.BackEvent backEvent) {
+                    if (popupController != null && popupController.isShowing()) return;
                     if ((inAllAppsMode || searchActive) && streamListView != null) {
                         float p = backEvent.getProgress();
                         float s = 1f - 0.08f * p;
@@ -5954,7 +5861,7 @@ public class MainActivity extends Activity {
                 @Override
                 public void onBackCancelled() {
                     if (streamListView != null) {
-                        streamListView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).start();
+                        streamListView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).withLayer().start();
                     }
                 }
                 @Override
@@ -6019,9 +5926,16 @@ public class MainActivity extends Activity {
 
     private void rebuildAllAppsIndex() {
         allAppsByKey.clear();
+        allAppsByPkg.clear();
         for (AppEntry a : allApps) {
             if (a != null && a.idKey != null) {
                 allAppsByKey.put(a.idKey, a);
+                if (!a.isShortcut && a.component != null) {
+                    String pkg = a.component.getPackageName();
+                    if (!allAppsByPkg.containsKey(pkg)) {
+                        allAppsByPkg.put(pkg, a);
+                    }
+                }
             }
         }
     }
@@ -6035,7 +5949,9 @@ public class MainActivity extends Activity {
     }
 
     private AppEntry findAppByPackage(String pkgName) {
-        if (pkgName == null) return null;
+        if (pkgName == null || pkgName.isEmpty()) return null;
+        AppEntry hit = allAppsByPkg.get(pkgName);
+        if (hit != null) return hit;
         for (AppEntry a : allApps) {
             if (a.component != null && pkgName.equals(a.component.getPackageName())) {
                 return a;
@@ -6045,6 +5961,11 @@ public class MainActivity extends Activity {
     }
 
     private List<String> getStringList(String key) {
+        if (prefsStore != null) {
+            if (K_FAVS.equals(key)) return prefsStore.getFavs();
+            if (K_HIDDEN.equals(key)) return prefsStore.getHiddenList();
+            if (K_RECENT_KEYS.equals(key)) return prefsStore.getRecentKeys();
+        }
         String raw = prefs.getString(key, "");
         List<String> out = new ArrayList<>();
         if (!raw.isEmpty()) out.addAll(Arrays.asList(raw.split("\\|")));
@@ -6052,17 +5973,11 @@ public class MainActivity extends Activity {
     }
 
     private void putStringList(String key, List<String> list) {
+        if (prefsStore != null) {
+            if (K_FAVS.equals(key)) { prefsStore.saveFavs(list); return; }
+            if (K_HIDDEN.equals(key)) { prefsStore.saveHidden(list); return; }
+        }
         prefs.edit().putString(key, TextUtils.join("|", list)).apply();
-    }
-
-    private JSONObject getAliasesJson() {
-        try { return new JSONObject(prefs.getString(K_ALIASES, "{}")); }
-        catch (Throwable t) { return new JSONObject(); }
-    }
-
-    private JSONObject getLaunchCountsJson() {
-        try { return new JSONObject(prefs.getString(K_LAUNCH_COUNTS, "{}")); }
-        catch (Throwable t) { return new JSONObject(); }
     }
 
     private void copyToClipboard(String text) {

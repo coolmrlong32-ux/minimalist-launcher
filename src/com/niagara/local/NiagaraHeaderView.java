@@ -198,6 +198,11 @@ final class NiagaraHeaderView extends LinearLayout {
         mediaTop.setOrientation(HORIZONTAL);
         mediaTop.setGravity(Gravity.CENTER_VERTICAL);
 
+        LinearLayout mediaLaunchArea = new LinearLayout(ctx);
+        mediaLaunchArea.setOrientation(HORIZONTAL);
+        mediaLaunchArea.setGravity(Gravity.CENTER_VERTICAL);
+        mediaLaunchArea.setClickable(true);
+
         mediaArtView = new ImageView(ctx);
         mediaArtView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         mediaArtView.setVisibility(View.GONE);
@@ -210,7 +215,7 @@ final class NiagaraHeaderView extends LinearLayout {
         });
         LayoutParams artLp = new LayoutParams(dp(36), dp(36));
         artLp.rightMargin = dp(10);
-        mediaTop.addView(mediaArtView, artLp);
+        mediaLaunchArea.addView(mediaArtView, artLp);
 
         LinearLayout mediaMeta = new LinearLayout(ctx);
         mediaMeta.setOrientation(VERTICAL);
@@ -218,7 +223,15 @@ final class NiagaraHeaderView extends LinearLayout {
         mediaSubtitleView = makeSubText(ctx, 11.6f, theme.textSecondary, false);
         mediaMeta.addView(mediaTitleView);
         mediaMeta.addView(mediaSubtitleView);
-        mediaTop.addView(mediaMeta, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mediaLaunchArea.addView(mediaMeta, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (cb != null) {
+            mediaLaunchArea.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                cb.onMediaClick();
+            });
+            mediaLaunchArea.setOnLongClickListener(v -> { cb.onLongPress(); return true; });
+        }
+        mediaTop.addView(mediaLaunchArea, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         int ctrlColor = theme.isLight ? 0xD9141824 : 0xEDF8FAFC;
         mediaTop.addView(makeMediaBtn(ctx, VectorGlyphView.IC_PREV, ctrlColor, () -> {
@@ -256,7 +269,10 @@ final class NiagaraHeaderView extends LinearLayout {
         mediaBar.addView(track, trLp);
 
         if (cb != null) {
-            mediaBar.setOnClickListener(v -> cb.onMediaClick());
+            mediaBar.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                cb.onMediaClick();
+            });
             mediaBar.setOnLongClickListener(v -> { cb.onLongPress(); return true; });
         }
         LayoutParams mbLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -278,22 +294,35 @@ final class NiagaraHeaderView extends LinearLayout {
         applyClockStyle(clockStyle);
     }
 
+    View getMediaBarView() {
+        return mediaBar;
+    }
+
+    void setOptimisticPlaying(boolean playing) {
+        if (mediaPlayGlyph != null) {
+            mediaPlayGlyph.setGlyphType(playing ? VectorGlyphView.IC_PAUSE : VectorGlyphView.IC_PLAY);
+        }
+    }
+
     private FrameLayout makeMediaBtn(Context ctx, int glyphType, int color, final Runnable onClick) {
         FrameLayout wrap = new FrameLayout(ctx);
         VectorGlyphView gv = new VectorGlyphView(ctx, glyphType, color, dp);
-        wrap.addView(gv, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
-        wrap.setLayoutParams(new LayoutParams(dp(34), dp(34)));
+        wrap.addView(gv, new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
+        wrap.setLayoutParams(new LayoutParams(dp(40), dp(40)));
         wrap.setClickable(true);
         wrap.setOnTouchListener((v, ev) -> {
             int a = ev.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) {
-                v.animate().scaleX(0.86f).scaleY(0.86f).alpha(0.65f).setDuration(70).start();
+                v.animate().scaleX(0.86f).scaleY(0.86f).alpha(0.65f).setDuration(70).withLayer().start();
             } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(120).start();
+                v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(120).withLayer().start();
             }
             return false;
         });
-        wrap.setOnClickListener(v -> { if (onClick != null) onClick.run(); });
+        wrap.setOnClickListener(v -> {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            if (onClick != null) onClick.run();
+        });
         return wrap;
     }
 

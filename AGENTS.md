@@ -1,32 +1,34 @@
-# 极简桌面 (Minimalist Launcher · v3.1.2) — AI Agent 开发与构建规范
+# 极简桌面 (Minimalist Launcher · v3.2.0) — AI Agent 开发与构建规范
 
 ## 1. 项目概览
 - **仓库名称**: `极简桌面`
-- **当前版本**: `v3.1.2` (`versionCode: 312`，基于 `v3.1.1` 迭代升级，完整保留全部历史 Release)
+- **当前版本**: `v3.2.0` (`versionCode: 320`，基于 `v3.1.2` 全方位深度优化升级，完整保留全部历史 Release)
 - **技术栈**: 纯原生 Android Java (JDK 17 编译目标 `--release 8`，`minSdkVersion 26`，`targetSdkVersion 34`)，**无 Gradle 依赖**，直接通过 Android Build Tools (`aapt` + `javac` + `d8` + `zipalign` + `apksigner`) 毫秒级打包。
-- **核心设计哲学**: 极简零冗余、单手拇指人体工学、120Hz 原生丝滑交互、零底部冗余横杠（系统底条上推直呼原生后台）、桌面空白区双向对称横滑快启最后退出应用、顺应潮汐引擎「记忆后台」的后台零唤醒架构。
+- **核心设计哲学**: 极简零冗余、单手拇指人体工学、120Hz 原生丝滑交互、零底部冗余横杠与零横滑浮层干扰（100% 专注系统原生后台与一键系统多任务操作）、首页媒体控制条零空窗稳定直达与多级播控兜底、顺应潮汐引擎「记忆后台」的后台零唤醒架构。
 
 ## 2. 目录与关键文件说明
 - `AndroidManifest.xml` — 应用清单、权限声明（含可选 `PACKAGE_USAGE_STATS` 与 ColorOS 包可见性 `<queries>`）与四大组件注册。
 - `build.ps1` / `build.sh` — Windows PowerShell 与 Linux/GitHub Actions 跨平台自动编译脚本（自动生成双包名版本：`com.niagara.local` 与 `com.niagara.loca2`）。
 - `res/` — 矢量图标 (`drawable/ic_launcher.xml`)、应用名称与文案 (`values/strings.xml`)、主题样式 (`values/styles.xml`)、零事件唤醒无障碍配置 (`xml/accessibility.xml`)。
-- `tests/` — 纯 JVM 单元测试 (`ColorOsBackgroundPolicyTest` / `RecentAppsTrackerTest` / `RunAllTests`)。
+- `tests/` — 8 套纯 JVM 单元测试 (`ColorOsBackgroundPolicyTest` / `RecentAppsTrackerTest` / `PinyinEngineTest` / `QuickCalcEngineTest` / `LunarStatusEngineTest` / `WeatherSyncEngineTest` / `AppSearchEngineTest` / `AuroraThemeTest` / `RunAllTests`)。
 - `src/com/niagara/local/` — 全部核心 Java 源码：
-  - `MainActivity.java`: 主桌面容器、120Hz 高刷窗口模式锁定、一体流列表适配器 (`StreamAdapter`，含 $O(1)$ 索引/缓存字体与文件夹解析)、可见期严格门控生命周期 (`onStart`/`onStop`/`onTrimMemory`) 与桌面空白区双向手势分发。
-  - `EdgeQuickLaunchOverlay.java`: 零底部横杠的桌面空白区双向滑出快启浮层（静默态 `GONE` 零绘制；左滑从左侧滑出、右滑从右侧滑出最后退出的应用，支持跟手切换最近队列与定向边缘动画）。
-  - `RecentAppsTracker.java`: 零后台唤醒最近应用与「最后关闭」队列追踪引擎（本地启动栈 + 划掉记录 + 前台按需 `UsageStatsManager` 融合）。
+  - `MainActivity.java`: 主桌面容器、120Hz 高刷窗口模式锁定、两阶段异步冷启动、一体流列表适配器 (`StreamAdapter`，含 `ViewHolder` / 克隆卡片背景 / 缓存优先文件夹图标)、零空窗媒体会话双通道绑定与 BAL 直达、底部系统导航安全区放行与纯系统多任务后台调用。
+  - `LauncherPrefsStore.java`: 线程安全的高频配置与 JSON 内存缓存中心、单次批量启动记录 (`recordAppLaunchBatched`) 与纯逻辑备份编解码。
+  - `IconShaper.java`: 统一图标缓存签名 (`computeModeSignature`)、共享 `(shape, size)` 超椭圆 `Path` 与 `ALPHA_8` 遮罩单张 Bitmap 塑形管线，以及后台 `rawIcon` 回收后的异步无阻塞懒加载。
+  - `AppSearchEngine.java`: 纯 JVM 搜索打分、频次/近期决胜排序、多词快捷方式联合匹配（如 `微信 扫一扫` / `wx sys`）与高亮区间引擎。
+  - `RecentAppsTracker.java`: 零后台唤醒增量 `UsageEvents` 最近应用追踪引擎（辅助搜索空态与排序精准度）。
   - `ColorOsBackgroundPolicy.java`: ColorOS 17 / Android 17 后台策略中心（OPlus 设备识别、智能记忆模式一次性迁移、线程优先级 `[-20, 19]` 守卫、通知三态检测与 ColorOS 设置直达链）。
-  - `NiagaraHeaderView.java`: 融入 ListView 一体流顶部一览组件（3 种时钟排版、农历/天气/智能电量、矢量日程/便签/极简媒体条、微件托管与单手留白）。
-  - `PopupCardController.java`: 统一锚点 Pop-up 浮层控制器（高位 Z 轴隔离防浮钮穿帮、居中对称矢量工具网格、App Pop-up 关联子应用集合、文件夹 Pop-up、通知与内联快捷回复与全背景模糊）。
-  - `AppPickerSheet.java`: 统一底部多选器与拖拽排序弹窗组件（吸顶标题/搜索/字母筛选 + 82% 最大高度限制）。
+  - `NiagaraHeaderView.java`: 融入 ListView 一体流顶部一览组件（3 种时钟排版、农历/天气/智能电量、矢量日程/便签、40dp 热区乐观更新极简媒体控制条、微件托管与单手留白）。
+  - `PopupCardController.java`: 统一锚点 Pop-up 浮层控制器（单容器背景模糊、居中对称矢量工具网格、App Pop-up 关联子应用集合、文件夹 Pop-up、API 34 BAL 通知直达与键盘动态限高快捷回复）。
+  - `AppPickerSheet.java`: 统一底部多选器与拖拽排序弹窗组件（吸顶标题/搜索/字母筛选 + 82% 最大高度限制 + 拖拽实时槽位高亮）。
   - `VectorGlyphView.java`: 全桌面统一线性矢量图标渲染视图。
-  - `NiagaraWaveView.java`: 自适应字母流体波浪导轨、左手镜像展开与动态系统手势排除区。
-  - `NiagaraCoinButton.java`: 悬浮灵动圆钮（搜索过渡渐隐、四向手势与长按控制中心）。
-  - `SettingsSheetController.java`: 分组卡片式控制中心、4 项核心权限与 ColorOS 17 后台控制体检中心。
-  - `AuroraBackdropView.java` / `AuroraTheme.java`: 日出日落护眼壁纸与昼夜主题引擎（支持 `onTrimMemory` 按需释放壁纸缓存位图）。
-  - `HeroStatusBarView.java` / `LunarStatusEngine.java` / `WeatherSyncEngine.java`: 顶部状态栏、按需智能电量、农历节气与本地气象同步。
-  - `NotificationHubService.java` / `GestureLockService.java` / `KeepAliveService.java` / `AppExecutors.java`: 前台门控通知监听与断连自愈、零事件唤醒无障碍服务、Android 17 合规可选前台守护、45 秒空闲自回收线程池。
-  - `PinyinEngine.java` / `QuickCalcEngine.java` / `IconPackManager.java` / `WidgetHostHelper.java`: 拼音/T9 搜索、内联计算器、图标造型重塑与小组件托管。
+  - `NiagaraWaveView.java`: 自适应字母流体波浪导轨（移除常驻硬件层省 GPU 显存、dt 阻尼物理、左手镜像展开与动态系统手势排除区）。
+  - `NiagaraCoinButton.java`: 悬浮灵动圆钮（搜索过渡渐隐、一键系统多任务后台、四向手势与长按控制中心）。
+  - `SettingsSheetController.java`: 分组卡片式控制中心、4 项核心权限与 ColorOS 17 后台控制体检中心（滑块松手落盘、调色盘对比度自适配）。
+  - `AuroraBackdropView.java` / `AuroraTheme.java`: 日出日落护眼壁纸与昼夜主题引擎（120Hz VSync 柔光、半分辨率异步场景位图、`onTrimMemory` 按需释放）。
+  - `HeroStatusBarView.java` / `LunarStatusEngine.java` / `WeatherSyncEngine.java`: 顶部状态栏、按需智能电量、精准闰月农历节气与 `networkIO` 失败退避气象同步。
+  - `NotificationHubService.java` / `GestureLockService.java` / `KeepAliveService.java` / `AppExecutors.java`: 后台线程快照构建与 Token 防护通知监听（含媒体通知双通道采集）、零事件唤醒无障碍服务、Android 17 合规可选前台守护、45 秒空闲自回收线程池（含独立 `networkIO`）。
+  - `PinyinEngine.java` / `QuickCalcEngine.java` / `IconPackManager.java` / `WidgetHostHelper.java`: 词组级多音字与 T9 全词搜索、真实百分比/多单位内联计算器、安全关闭解析器的图标包管理与密度适配小组件托管。
 
 ## 3. Agent 修改与编译规范
 1. **Java 8 与 API <= 34 兼容性**：必须通过 `javac --release 8` 且仅使用 `android-34` 公开 API（高于 API 26 的 API 均须显式 `Build.VERSION.SDK_INT` 守卫）。

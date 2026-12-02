@@ -103,10 +103,16 @@ final class NiagaraWaveView extends View {
 
     private float downY = 0f;
     private float downDepthPx = 0f;
-    private long downTimeMs = 0L;
     private boolean waveEngaged = false;
     private boolean backSwipeHandled = false;
     private long cooldownUntilMs = 0L;
+    private long lastPhysicsFrameMs = 0L;
+    private boolean cachedHapticEnabled = true;
+    private Typeface boldTypeface = Typeface.DEFAULT_BOLD;
+    private String[] symbolStrings = new String[]{"★"};
+
+    private static final OvershootInterpolator ENGAGE_INTERP = new OvershootInterpolator(1.06f);
+    private static final PathInterpolator REBOUND_INTERP = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
 
     private final Runnable resetExclusionTask = new Runnable() {
         @Override
@@ -127,10 +133,20 @@ final class NiagaraWaveView extends View {
     NiagaraWaveView(Context ctx, String symbols) {
         super(ctx);
         this.symbols = (symbols == null || symbols.isEmpty()) ? "★" : symbols;
+        rebuildSymbolStrings();
         this.dp = ctx.getResources().getDisplayMetrics().density;
         letterPaint.setTextAlign(Paint.Align.CENTER);
         crestTextPaint.setTextAlign(Paint.Align.CENTER);
-        setLayerType(LAYER_TYPE_HARDWARE, null);
+        // 不再常驻 LAYER_TYPE_HARDWARE，彻底释放 ~8-9MB 闲置 GPU 离屏 FBO 纹理
+    }
+
+    private void rebuildSymbolStrings() {
+        int n = this.symbols.length();
+        String[] arr = new String[n];
+        for (int i = 0; i < n; i++) {
+            arr[i] = String.valueOf(this.symbols.charAt(i));
+        }
+        this.symbolStrings = arr;
     }
 
     /** 动态更新自适应字母表序列（如仅包含已安装应用实际存在的首字母）。 */
@@ -138,6 +154,7 @@ final class NiagaraWaveView extends View {
         String next = (activeSymbols == null || activeSymbols.isEmpty()) ? "★" : activeSymbols;
         if (next.equals(this.symbols)) return;
         this.symbols = next;
+        rebuildSymbolStrings();
         if (activeIdx >= this.symbols.length()) {
             activeIdx = this.symbols.length() - 1;
         }
@@ -159,6 +176,7 @@ final class NiagaraWaveView extends View {
     void bindStyle(AuroraTheme theme, Typeface tf) {
         this.theme = theme;
         this.typeface = tf != null ? tf : Typeface.DEFAULT;
+        this.boldTypeface = Typeface.create(this.typeface, Typeface.BOLD);
         invalidate();
     }
 
@@ -206,6 +224,7 @@ final class NiagaraWaveView extends View {
         touchY = -1f;
         smoothY = -1f;
         velocityY = 0f;
+        lastPhysicsFrameMs = 0L;
         restoreIdleExclusions();
         if (releaseAnim != null) releaseAnim.cancel();
         if (pullExpandAnim != null) pullExpandAnim.cancel();
@@ -316,15 +335,19 @@ final class NiagaraWaveView extends View {
         float dir = alignLeft ? 1f : -1f;
 
         if (touchY >= 0 && waveEngaged) {
-            if (smoothY < 0) {
+            long nowMs = SystemClock.uptimeMillis();
+            if (smoothY < 0 || lastPhysicsFrameMs <= 0L) {
                 smoothY = touchY;
                 velocityY = 0f;
+                lastPhysicsFrameMs = nowMs;
             } else {
-                // 过阻尼弹簧跟随：v' = 0.20v + 0.30Δ，特征根均为实数（≈0.5/0.4），无过冲、无抖动，跟手且顺滑
+                // 帧率无关指数阻尼积分：60Hz / 90Hz / 120Hz / LTPO 变频下手感完全一致
+                float dtSec = Math.max(0.004f, Math.min(0.050f, (nowMs - lastPhysicsFrameMs) / 1000f));
+                lastPhysicsFrameMs = nowMs;
                 float diff = touchY - smoothY;
-                velocityY = velocityY * 0.20f + diff * 0.30f;
-                smoothY += velocityY;
-                if (Math.abs(diff) > 0.35f || Math.abs(velocityY) > 0.25f) {
+                float alpha = 1f - (float) Math.exp(-26.0 * dtSec);
+                smoothY += diff * alpha;
+                if (Math.abs(touchY - smoothY) > 0.35f) {
                     postInvalidateOnAnimation();
                 } else {
                     smoothY = touchY;
@@ -342,7 +365,9 @@ final class NiagaraWaveView extends View {
         float dotVis = useDots ? Math.max(0f, 1f - waveStrength * 2.4f) : 0f;
         float letterVis = useDots ? Math.min(1f, waveStrength * 1.9f) : 1f;
 
-        for (int i = 0; i < symbols.length(); i++) {
+        String[] symArr = symbolStrings;
+        int len = Math.min(symbols.length(), symArr.length);
+        for (int i = 0; i < len; i++) {
             char ch = symbols.charAt(i);
             float drawY = slot * i + slot * 0.5f;
             float factor = waving ? calculateGaussianFactor(drawY, smoothY, sigma) : 0f;
@@ -374,12 +399,11 @@ final class NiagaraWaveView extends View {
             } else {
                 color = (theme.textSecondary & 0x00FFFFFF) | (waveStrength > 0.1f ? 0x58000000 : 0x30000000);
             }
-            // 原生 Niagara 纯字母流体涌出：焦点字母沿高斯曲线顺滑放大至 1.85x + 主题高亮 + 微投影，无大圆球遮挡
             float alphaMul = (1f - 0.55f * waveStrength * (1f - factor)) * letterVis;
             letterPaint.setColor(color);
             letterPaint.setAlpha(Math.round(((color >>> 24) & 0xFF) * Math.max(0f, Math.min(1f, alphaMul))));
             letterPaint.setTextSize(10.5f * dp * (1f + 0.85f * focus));
-            letterPaint.setTypeface(isActive ? Typeface.create(typeface, Typeface.BOLD) : typeface);
+            letterPaint.setTypeface(isActive ? boldTypeface : typeface);
             if (isActive) {
                 letterPaint.setShadowLayer(3.2f * dp, 0f, 1.0f * dp, theme.isLight ? 0x24000000 : 0x55000000);
             } else {
@@ -387,11 +411,10 @@ final class NiagaraWaveView extends View {
             }
 
             float baseline = drawY - (letterPaint.descent() + letterPaint.ascent()) * 0.5f;
-            canvas.drawText(String.valueOf(ch), drawX, baseline, letterPaint);
+            canvas.drawText(symArr[i], drawX, baseline, letterPaint);
         }
         letterPaint.clearShadowLayer();
 
-        // 仅在内拉直达触发时展开轻盈的「直达应用名」提示胶囊（去 Emoji）
         if (pullLaunchEnabled && pullExpandFrac > 0.02f && activeIdx >= 0 && activeIdx < symbols.length()
                 && waveStrength > 0.08f && smoothY >= 0) {
             char ch = symbols.charAt(activeIdx);
@@ -406,7 +429,7 @@ final class NiagaraWaveView extends View {
 
                 String launchLabel = "→ " + previewApp;
                 crestTextPaint.setTextSize(12.8f * dp);
-                crestTextPaint.setTypeface(Typeface.create(typeface, Typeface.BOLD));
+                crestTextPaint.setTypeface(boldTypeface);
                 float tw = crestTextPaint.measureText(launchLabel);
                 float fullPillW = Math.max(pillH, Math.min(w - 58f * dp, tw + 22f * dp));
                 float curW = pillH + (fullPillW - pillH) * pullExpandFrac;
@@ -461,6 +484,7 @@ final class NiagaraWaveView extends View {
         pullArmed = false;
         smoothY = y;
         velocityY = 0f;
+        lastPhysicsFrameMs = SystemClock.uptimeMillis();
         applyDynamicExclusion(y, fromLeft);
         animateStrength(1f);
         if (!scrubActive) {
@@ -472,18 +496,13 @@ final class NiagaraWaveView extends View {
 
     /**
      * 跨越字母临界点的精准微震：Android 10+ 优先 EFFECT_TICK，8.0/9.0 使用 10ms 微脉冲，
-     * 其余降级 CLOCK_TICK；12ms 最小窗口防抖，系统关闭触感反馈时静默。
+     * 其余降级 CLOCK_TICK；触感系统开关在 ACTION_DOWN 缓存一次，零跨字母 Binder IPC。
      */
     void performWaveHapticFeedback() {
+        if (!cachedHapticEnabled) return;
         long now = SystemClock.uptimeMillis();
         if (now - lastHapticUptimeMs < HAPTIC_MIN_INTERVAL_MS) return;
         lastHapticUptimeMs = now;
-        try {
-            if (Settings.System.getInt(getContext().getContentResolver(),
-                    Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) {
-                return;
-            }
-        } catch (Throwable ignored) {}
         try {
             if (vibrator == null) {
                 vibrator = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
@@ -501,7 +520,7 @@ final class NiagaraWaveView extends View {
                 HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
     }
 
-    /** 松手后波浪带物理阻尼回弹至静止态（贝塞尔 0.25,1,0.5,1）。 */
+    /** 松手后波浪带物理阻尼回弹至静止态。 */
     void animateRebound() {
         animateStrength(0f);
     }
@@ -560,13 +579,17 @@ final class NiagaraWaveView extends View {
             removeCallbacks(delayedEngageTask);
             downY = y;
             downDepthPx = inwardDepthPx;
-            downTimeMs = SystemClock.uptimeMillis();
             touchY = Math.max(0f, Math.min(getHeight() - 1f, y));
             pullDepthPx = Math.max(0f, inwardDepthPx);
             waveEngaged = false;
             backSwipeHandled = false;
             pullArmed = false;
-            // 缩减停顿判定至 70ms，零迟滞切入流体字母波浪
+            try {
+                cachedHapticEnabled = Settings.System.getInt(getContext().getContentResolver(),
+                        Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) != 0;
+            } catch (Throwable ignored) {
+                cachedHapticEnabled = true;
+            }
             postDelayed(delayedEngageTask, 70L);
             return true;
         }
@@ -578,7 +601,6 @@ final class NiagaraWaveView extends View {
             float dxInward = inwardDepthPx - downDepthPx;
 
             if (!waveEngaged) {
-                // 1. 优先精准识别向内滑动返回手势：水平位移明显（>16dp）且以向内水平滑动为主（dx > dy * 1.15）
                 if (dxInward > 16.0f * dp && dxInward > dy * 1.15f) {
                     removeCallbacks(delayedEngageTask);
                     if (backSwipePreferred && listener != null) {
@@ -590,7 +612,6 @@ final class NiagaraWaveView extends View {
                     return true;
                 }
 
-                // 2. 沿导轨垂直移动 > 4dp 立即唤起流体波浪，并动态排除系统侧滑返回误触
                 if (dy > 4.0f * dp && dy >= dxInward * 0.75f) {
                     removeCallbacks(delayedEngageTask);
                     engageWaveNow(y, inwardDepthPx, fromLeft);
@@ -599,7 +620,6 @@ final class NiagaraWaveView extends View {
                 return true;
             }
 
-            // 3. 已进入字母波浪交互模式：手指滑动时持续跟随手指更新系统手势防误触排除区
             applyDynamicExclusion(y, fromLeft);
             updateActiveLetterAndNotify(y, inwardDepthPx, fromLeft);
             return true;
@@ -612,7 +632,6 @@ final class NiagaraWaveView extends View {
                 return true;
             }
             if (!waveEngaged) {
-                // 左右两侧短促轻点字母导轨：响应对应字母直达
                 if (action == MotionEvent.ACTION_UP && getHeight() > 0) {
                     float dy = Math.abs(y - downY);
                     float dxInward = Math.abs(inwardDepthPx - downDepthPx);
@@ -656,7 +675,7 @@ final class NiagaraWaveView extends View {
         pullExpandAnim.setDuration(160);
         pullExpandAnim.addUpdateListener(va -> {
             pullExpandFrac = (float) va.getAnimatedValue();
-            invalidate();
+            postInvalidateOnAnimation();
         });
         pullExpandAnim.start();
     }
@@ -665,17 +684,17 @@ final class NiagaraWaveView extends View {
         if (releaseAnim != null) releaseAnim.cancel();
         releaseAnim = ValueAnimator.ofFloat(waveStrength, target);
         releaseAnim.setDuration(target > 0f ? 165 : 260);
-        if (target > 0f) releaseAnim.setInterpolator(new OvershootInterpolator(1.06f));
-        else releaseAnim.setInterpolator(new PathInterpolator(0.25f, 1.0f, 0.5f, 1.0f));
+        releaseAnim.setInterpolator(target > 0f ? ENGAGE_INTERP : REBOUND_INTERP);
         releaseAnim.addUpdateListener(va -> {
             waveStrength = (float) va.getAnimatedValue();
             if (waveStrength <= 0.01f && target == 0f) {
                 touchY = -1f;
                 smoothY = -1f;
                 velocityY = 0f;
+                lastPhysicsFrameMs = 0L;
                 activeIdx = -1;
             }
-            invalidate();
+            postInvalidateOnAnimation();
         });
         releaseAnim.start();
     }
