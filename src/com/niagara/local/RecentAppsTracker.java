@@ -21,12 +21,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * ColorOS 17 风格最近任务与「最后关闭应用」追踪引擎 (v3.1.0)：
- * - 彻底摒弃无障碍后台事件监听，采用「桌面启动栈 + 划掉关闭栈 + 前台按需 UsageStatsManager 单次查询」三路融合，
+ * ColorOS 17 风格最近应用追踪引擎 (v3.2.0)：
+ * - 彻底摒弃无障碍后台事件监听，采用「桌面启动栈 + 前台按需增量 UsageStatsManager 查询」融合，
  *   实现后台零唤醒、零耗电、精准追踪跨应用切换后的真实最近顺序；
- * - 同步输出两份有序队列：
- *   1) activeStack：过滤已划掉项的活跃最近应用队列（支持锁定状态保留）；
- *   2) quickLaunchQueue：供桌面空白区双向横滑浮层（EdgeQuickLaunchOverlay）快速启动，第 0 位严格优先命中「最后退出 / 刚离开」应用。
+ * - 增量时间窗口查询：冷启动首次拉取最近 6 小时，后续回桌面仅查上次查询以来的增量窗口（+5 分钟重叠缓冲），大幅降低系统服务开销。
  */
 final class RecentAppsTracker {
 
@@ -39,6 +37,11 @@ final class RecentAppsTracker {
     static final int MAX_ACTIVE_CARDS = 12;
     static final int MAX_QUICK_LAUNCH = 8;
     private static final long USAGE_LOOKBACK_MS = 6L * 3600L * 1000L;
+    private static final long USAGE_DELTA_OVERLAP_MS = 5L * 60L * 1000L;
+
+    private static final Object USAGE_CACHE_LOCK = new Object();
+    private static long lastUsageQueryMs = 0L;
+    private static final Map<String, Long> cachedUsageMap = new HashMap<>();
 
     static final class TaskRecord {
         final String idKey;
@@ -88,7 +91,7 @@ final class RecentAppsTracker {
         }
     }
 
-    /** 过滤不应出现在后台堆叠/快启中的系统外壳与输入法包名。 */
+    /** 过滤不应出现在最近应用列表中的系统外壳与输入法包名。 */
     static boolean isIgnoredSystemPackage(String pkg, String ownPkg) {
         if (pkg == null || pkg.isEmpty()) return true;
         if (pkg.equals(ownPkg) || pkg.equals("com.niagara.local") || pkg.equals("com.niagara.loca2")) return true;
@@ -102,44 +105,73 @@ final class RecentAppsTracker {
         return lower.contains("inputmethod") || lower.contains("keyboard") || lower.endsWith(".ime");
     }
 
+    /** 计算本次 UsageEvents 增量查询起点（纯逻辑辅助，便于单元测试）。 */
+    static long computeQueryStartMs(long lastQueryMs, long nowMs) {
+        long fullFloor = Math.max(0L, nowMs - USAGE_LOOKBACK_MS);
+        if (lastQueryMs <= 0L || lastQueryMs > nowMs || (nowMs - lastQueryMs) >= USAGE_LOOKBACK_MS) {
+            return fullFloor;
+        }
+        return Math.max(fullFloor, lastQueryMs - USAGE_DELTA_OVERLAP_MS);
+    }
+
     /**
-     * 前台按需单次查询最近 6 小时系统使用事件（必须在后台工作线程调用，严禁在桌面不可见时定时轮询）。
+     * 前台按需增量查询系统使用事件（必须在后台工作线程调用，严禁在桌面不可见时定时轮询）。
      * @return packageName -> 最近活跃/离开时间戳 (ms)
      */
     static Map<String, Long> queryUsageRecents(Context ctx, long nowMs) {
-        Map<String, Long> result = new HashMap<>();
-        if (ctx == null || !hasUsageAccessPermission(ctx)) return result;
+        if (ctx == null || !hasUsageAccessPermission(ctx)) return Collections.emptyMap();
+        long start;
+        synchronized (USAGE_CACHE_LOCK) {
+            start = computeQueryStartMs(lastUsageQueryMs, nowMs);
+        }
+        Map<String, Long> delta = new HashMap<>();
         try {
             UsageStatsManager usm = (UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
-            if (usm == null) return result;
-            long start = Math.max(0L, nowMs - USAGE_LOOKBACK_MS);
+            if (usm == null) return Collections.emptyMap();
             UsageEvents events = usm.queryEvents(start, nowMs);
-            if (events == null) return result;
-            String ownPkg = ctx.getPackageName();
-            UsageEvents.Event ev = new UsageEvents.Event();
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev);
-                int type = ev.getEventType();
-                // API 26+: MOVE_TO_FOREGROUND (1) / MOVE_TO_BACKGROUND (2)；API 29+: ACTIVITY_STOPPED (23)
-                if (type == UsageEvents.Event.MOVE_TO_FOREGROUND
-                        || type == UsageEvents.Event.MOVE_TO_BACKGROUND
-                        || type == 23) {
-                    String pkg = ev.getPackageName();
-                    if (isIgnoredSystemPackage(pkg, ownPkg)) continue;
-                    long ts = ev.getTimeStamp();
-                    Long prev = result.get(pkg);
-                    if (prev == null || ts > prev) {
-                        result.put(pkg, ts);
+            if (events != null) {
+                String ownPkg = ctx.getPackageName();
+                UsageEvents.Event ev = new UsageEvents.Event();
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(ev);
+                    int type = ev.getEventType();
+                    // API 26+: MOVE_TO_FOREGROUND (1) / MOVE_TO_BACKGROUND (2)；API 29+: ACTIVITY_STOPPED (23)
+                    if (type == UsageEvents.Event.MOVE_TO_FOREGROUND
+                            || type == UsageEvents.Event.MOVE_TO_BACKGROUND
+                            || type == 23) {
+                        String pkg = ev.getPackageName();
+                        if (isIgnoredSystemPackage(pkg, ownPkg)) continue;
+                        long ts = ev.getTimeStamp();
+                        Long prev = delta.get(pkg);
+                        if (prev == null || ts > prev) {
+                            delta.put(pkg, ts);
+                        }
                     }
                 }
             }
         } catch (Throwable ignored) {}
-        return result;
+
+        synchronized (USAGE_CACHE_LOCK) {
+            long cutoff = Math.max(0L, nowMs - USAGE_LOOKBACK_MS);
+            Iterator<Map.Entry<String, Long>> it = cachedUsageMap.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Long> e = it.next();
+                if (e.getValue() == null || e.getValue() < cutoff) it.remove();
+            }
+            for (Map.Entry<String, Long> e : delta.entrySet()) {
+                Long old = cachedUsageMap.get(e.getKey());
+                if (old == null || e.getValue() > old) {
+                    cachedUsageMap.put(e.getKey(), e.getValue());
+                }
+            }
+            lastUsageQueryMs = nowMs;
+            return new HashMap<>(cachedUsageMap);
+        }
     }
 
-    /** 记录从桌面启动应用：更新活跃时间戳，并解除此前的划掉过滤标记。 */
-    static void recordLaunch(SharedPreferences prefs, String idKey, long nowMs) {
-        if (prefs == null || idKey == null || idKey.isEmpty()) return;
+    /** 记录从桌面启动应用：将变更写入传入 Editor（供调用方合并单次 apply），同时解除旧关闭标记。 */
+    static void recordLaunchIntoEditor(SharedPreferences prefs, SharedPreferences.Editor ed, String idKey, long nowMs) {
+        if (prefs == null || ed == null || idKey == null || idKey.isEmpty()) return;
         Map<String, Long> tsMap = decodeTimestampMap(prefs.getString(K_RECENT_TS_MAP, ""));
         tsMap.put(idKey, nowMs);
         pruneMapKeepLatest(tsMap, 24);
@@ -147,74 +179,21 @@ final class RecentAppsTracker {
         Map<String, Long> dismissed = decodeTimestampMap(prefs.getString(K_DISMISSED_TS_MAP, ""));
         boolean changedDismissed = dismissed.remove(idKey) != null;
 
-        SharedPreferences.Editor ed = prefs.edit().putString(K_RECENT_TS_MAP, encodeTimestampMap(tsMap));
+        ed.putString(K_RECENT_TS_MAP, encodeTimestampMap(tsMap));
         if (changedDismissed) {
             ed.putString(K_DISMISSED_TS_MAP, encodeTimestampMap(dismissed));
         }
-        // 重新打开后若原本就是最后关闭项，则最新状态已变为活跃而非待恢复的已关闭项
         if (idKey.equals(prefs.getString(K_LAST_CLOSED_KEY, ""))) {
             ed.remove(K_LAST_CLOSED_KEY).remove(K_LAST_CLOSED_TS);
         }
-        ed.apply();
     }
 
-    /** 在堆叠后台中上滑划掉一张卡片：从活跃堆叠移除，并记为「最后关闭应用」供底部一滑快速重启。 */
-    static void dismissCard(SharedPreferences prefs, String idKey, long nowMs) {
+    /** 记录从桌面启动应用（独立提交便捷入口）。 */
+    static void recordLaunch(SharedPreferences prefs, String idKey, long nowMs) {
         if (prefs == null || idKey == null || idKey.isEmpty()) return;
-        Map<String, Long> dismissed = decodeTimestampMap(prefs.getString(K_DISMISSED_TS_MAP, ""));
-        dismissed.put(idKey, nowMs);
-        pruneMapKeepLatest(dismissed, 24);
-
-        prefs.edit()
-                .putString(K_DISMISSED_TS_MAP, encodeTimestampMap(dismissed))
-                .putString(K_LAST_CLOSED_KEY, idKey)
-                .putLong(K_LAST_CLOSED_TS, nowMs)
-                .apply();
-    }
-
-    /** 切换指定卡片的锁定保护状态，返回切换后的最新锁定状态。 */
-    static boolean toggleLock(SharedPreferences prefs, String idKey) {
-        if (prefs == null || idKey == null || idKey.isEmpty()) return false;
-        Set<String> locked = decodeKeySet(prefs.getString(K_LOCKED_RECENTS, ""));
-        boolean nowLocked;
-        if (locked.contains(idKey)) {
-            locked.remove(idKey);
-            nowLocked = false;
-        } else {
-            locked.add(idKey);
-            nowLocked = true;
-        }
-        prefs.edit().putString(K_LOCKED_RECENTS, encodeKeySet(locked)).apply();
-        return nowLocked;
-    }
-
-    /**
-     * 一键清理所有未锁定卡片：
-     * - 锁定项保留；
-     * - 所有未锁定项写入 dismissed 映射，且将最靠前的未锁定应用记为「最后关闭」便于误清后底部一滑秒恢复。
-     * @return 实际清理的卡片数量
-     */
-    static int clearUnlocked(SharedPreferences prefs, List<TaskRecord> activeStack, long nowMs) {
-        if (prefs == null || activeStack == null || activeStack.isEmpty()) return 0;
-        Map<String, Long> dismissed = decodeTimestampMap(prefs.getString(K_DISMISSED_TS_MAP, ""));
-        String firstClearedKey = null;
-        int cleared = 0;
-        for (TaskRecord r : activeStack) {
-            if (r == null || r.locked || r.idKey == null || r.idKey.isEmpty()) continue;
-            dismissed.put(r.idKey, nowMs);
-            if (firstClearedKey == null) firstClearedKey = r.idKey;
-            cleared++;
-        }
-        if (cleared <= 0) return 0;
-        pruneMapKeepLatest(dismissed, 32);
-        SharedPreferences.Editor ed = prefs.edit()
-                .putString(K_DISMISSED_TS_MAP, encodeTimestampMap(dismissed));
-        if (firstClearedKey != null) {
-            ed.putString(K_LAST_CLOSED_KEY, firstClearedKey)
-                    .putLong(K_LAST_CLOSED_TS, nowMs);
-        }
+        SharedPreferences.Editor ed = prefs.edit();
+        recordLaunchIntoEditor(prefs, ed, idKey, nowMs);
         ed.apply();
-        return cleared;
     }
 
     static Set<String> loadLockedKeys(SharedPreferences prefs) {

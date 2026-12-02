@@ -8,6 +8,7 @@ import android.location.Location;
 import android.location.LocationManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -20,12 +21,13 @@ import java.util.Calendar;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 轻量级实时天气同步引擎 (WeatherSyncEngine v2.3.0)：
- * - 仅在用户主动授权定位权限后启用，支持系统最后定位 + Open-Meteo 实时天气，
- *   并在无 GPS 缓存时自动降级到 wttr.in IP 定位兜底，确保授权后 1-2 秒内即可显示实时温度与天气图标；
- * - 结果缓存至 SharedPreferences（自动 25 分钟节流刷新），启动首帧零等待、零卡顿。
+ * 轻量级实时天气与太阳相位同步引擎 (WeatherSyncEngine v3.2.0)：
+ * - 独立 networkIO() 线程池执行网络请求，避免慢网络阻塞应用/日程计算池；
+ * - 原子锁 + 离线 15 分钟失败退避，杜绝无网时反复 13.5 秒超时重试；
+ * - getSolarPhase() / getSunriseSunsetMinutes() 全程零 LocationManager 同步 IPC，彻底消除 onDraw() 主线程卡顿。
  */
 final class WeatherSyncEngine {
 
@@ -37,6 +39,7 @@ final class WeatherSyncEngine {
     private static final String K_WEATHER_TEXT = "weather_cache_text_v1";
     private static final String K_WEATHER_TIME = "weather_cache_time_v1";
     private static final long REFRESH_INTERVAL_MS = 25L * 60L * 1000L;
+    private static final long FAILURE_BACKOFF_MS = 15L * 60L * 1000L;
     private static final String K_SUNRISE_MIN = "sun_sunrise_min_v1";
     private static final String K_SUNSET_MIN = "sun_sunset_min_v1";
     private static final String K_SUN_DOY = "sun_day_of_year_v1";
@@ -47,8 +50,23 @@ final class WeatherSyncEngine {
     static final int SOLAR_SUNSET = 2;
     static final int SOLAR_NIGHT = 3;
 
-    private static volatile boolean isFetching = false;
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final AtomicBoolean isFetching = new AtomicBoolean(false);
+    private static volatile long lastFailUptimeMs = 0L;
+    private static volatile int cachedSunDoy = -1;
+    private static volatile int cachedSunriseMin = -1;
+    private static volatile int cachedSunsetMin = -1;
+    private static volatile double cachedLat = Double.NaN;
+    private static volatile double cachedLon = Double.NaN;
+    private static volatile Handler mainHandler;
+
+    private static Handler getMainHandler() {
+        Handler h = mainHandler;
+        if (h == null) {
+            h = new Handler(Looper.getMainLooper());
+            mainHandler = h;
+        }
+        return h;
+    }
 
     static boolean hasLocationPermission(Context ctx) {
         if (ctx == null) return false;
@@ -66,6 +84,19 @@ final class WeatherSyncEngine {
         return text;
     }
 
+    /** 后台按需刷新经纬度缓存（供天文日出日落相位使用，绝不在 onDraw 中同步调用 LocationManager）。 */
+    static void refreshSolarLocationAsync(final Context ctx) {
+        if (ctx == null || !hasLocationPermission(ctx)) return;
+        final Context appCtx = ctx.getApplicationContext();
+        AppExecutors.getInstance().computation().execute(() -> {
+            Location loc = getBestLastKnownLocation(appCtx);
+            if (loc != null) {
+                cachedLat = loc.getLatitude();
+                cachedLon = loc.getLongitude();
+            }
+        });
+    }
+
     static void fetchWeatherAsync(final Context ctx, final boolean force, final Callback cb) {
         if (ctx == null || !hasLocationPermission(ctx)) return;
         final Context appCtx = ctx.getApplicationContext();
@@ -76,33 +107,42 @@ final class WeatherSyncEngine {
                 && (System.currentTimeMillis() - lastTs) < REFRESH_INTERVAL_MS) {
             return;
         }
-        if (isFetching) return;
-        isFetching = true;
+        long nowUp = SystemClock.uptimeMillis();
+        if (!force && lastFailUptimeMs > 0L && (nowUp - lastFailUptimeMs) < FAILURE_BACKOFF_MS) {
+            return;
+        }
+        if (!isFetching.compareAndSet(false, true)) return;
 
-        AppExecutors.execute(() -> {
+        AppExecutors.getInstance().networkIO().execute(() -> {
             String result = "";
             try {
                 Location loc = getBestLastKnownLocation(appCtx);
                 if (loc != null) {
+                    cachedLat = loc.getLatitude();
+                    cachedLon = loc.getLongitude();
                     result = fetchFromOpenMeteo(appCtx, loc.getLatitude(), loc.getLongitude());
                 }
                 if (result.isEmpty()) {
                     result = fetchFromWttrFallback();
                 }
                 if (!result.isEmpty()) {
+                    lastFailUptimeMs = 0L;
                     appCtx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
                             .edit()
                             .putString(K_WEATHER_TEXT, result)
                             .putLong(K_WEATHER_TIME, System.currentTimeMillis())
                             .apply();
+                } else {
+                    lastFailUptimeMs = SystemClock.uptimeMillis();
                 }
             } catch (Throwable ignored) {
+                lastFailUptimeMs = SystemClock.uptimeMillis();
             } finally {
-                isFetching = false;
+                isFetching.set(false);
             }
             if (!result.isEmpty() && cb != null) {
                 final String finalRes = result;
-                MAIN.post(() -> cb.onWeatherUpdated(finalRes));
+                getMainHandler().post(() -> cb.onWeatherUpdated(finalRes));
             }
         });
     }
@@ -147,6 +187,9 @@ final class WeatherSyncEngine {
                     int ssMin = parseIsoTimeMinutes(ssArr.optString(0, ""));
                     if (srMin >= 0 && ssMin > srMin) {
                         int doy = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
+                        cachedSunDoy = doy;
+                        cachedSunriseMin = srMin;
+                        cachedSunsetMin = ssMin;
                         ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
                                 .edit()
                                 .putInt(K_SUNRISE_MIN, srMin)
@@ -158,8 +201,9 @@ final class WeatherSyncEngine {
             }
             JSONObject cw = root.optJSONObject("current_weather");
             if (cw == null) return "";
-            int temp = (int) Math.round(cw.optDouble("temperature", Double.NaN));
-            if (Double.isNaN(cw.optDouble("temperature", Double.NaN))) return "";
+            double rawTemp = cw.optDouble("temperature", Double.NaN);
+            if (Double.isNaN(rawTemp)) return "";
+            int temp = (int) Math.round(rawTemp);
             int code = cw.optInt("weathercode", 0);
             String cond = wmoCodeToChinese(code);
             return temp + "° " + cond;
@@ -168,44 +212,51 @@ final class WeatherSyncEngine {
         }
     }
 
-    private static int parseIsoTimeMinutes(String iso) {
+    static int parseIsoTimeMinutes(String iso) {
         if (iso == null) return -1;
         int tIdx = iso.indexOf('T');
         if (tIdx < 0 || iso.length() < tIdx + 6) return -1;
         try {
             int hh = Integer.parseInt(iso.substring(tIdx + 1, tIdx + 3));
             int mm = Integer.parseInt(iso.substring(tIdx + 4, tIdx + 6));
+            if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return -1;
             return hh * 60 + mm;
         } catch (Throwable ignored) {
             return -1;
         }
     }
 
+    /** 纯内存缓存 + 天文公式计算日出日落分钟数，绝对零主线程 LocationManager IPC。 */
     static int[] getSunriseSunsetMinutes(Context ctx) {
         Calendar cal = Calendar.getInstance();
         int doy = cal.get(Calendar.DAY_OF_YEAR);
+        if (cachedSunDoy == doy && cachedSunriseMin >= 0 && cachedSunsetMin > cachedSunriseMin) {
+            return new int[]{cachedSunriseMin, cachedSunsetMin};
+        }
         if (ctx != null) {
             SharedPreferences sp = ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE);
             if (sp.getInt(K_SUN_DOY, -1) == doy) {
                 int sr = sp.getInt(K_SUNRISE_MIN, -1);
                 int ss = sp.getInt(K_SUNSET_MIN, -1);
-                if (sr >= 0 && ss > sr) return new int[]{sr, ss};
+                if (sr >= 0 && ss > sr) {
+                    cachedSunDoy = doy;
+                    cachedSunriseMin = sr;
+                    cachedSunsetMin = ss;
+                    return new int[]{sr, ss};
+                }
             }
         }
         double tzHours = TimeZone.getDefault().getOffset(cal.getTimeInMillis()) / 3600000.0;
-        double lat = 30.0;
-        double lon = tzHours * 15.0;
-        if (ctx != null && hasLocationPermission(ctx)) {
-            Location loc = getBestLastKnownLocation(ctx);
-            if (loc != null) {
-                lat = loc.getLatitude();
-                lon = loc.getLongitude();
-            }
-        }
-        return computeAstronomicalSunTimes(doy, lat, lon, tzHours);
+        double lat = Double.isNaN(cachedLat) ? 30.0 : cachedLat;
+        double lon = Double.isNaN(cachedLon) ? (tzHours * 15.0) : cachedLon;
+        int[] computed = computeAstronomicalSunTimes(doy, lat, lon, tzHours);
+        cachedSunDoy = doy;
+        cachedSunriseMin = computed[0];
+        cachedSunsetMin = computed[1];
+        return computed;
     }
 
-    private static int[] computeAstronomicalSunTimes(int doy, double lat, double lon, double tzHours) {
+    static int[] computeAstronomicalSunTimes(int doy, double lat, double lon, double tzHours) {
         double gamma = 2.0 * Math.PI / 365.0 * (doy - 1);
         double eqTime = 229.18 * (0.000075 + 0.001868 * Math.cos(gamma)
                 - 0.032077 * Math.sin(gamma)
@@ -226,16 +277,18 @@ final class WeatherSyncEngine {
         return new int[]{sr, ss};
     }
 
-    static int getSolarPhase(Context ctx) {
-        int[] sun = getSunriseSunsetMinutes(ctx);
-        Calendar cal = Calendar.getInstance();
-        int nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
-        int sr = sun[0];
-        int ss = sun[1];
+    static int solarPhaseForMinute(int nowMin, int sr, int ss) {
         if (nowMin >= sr - 40 && nowMin <= sr + 45) return SOLAR_SUNRISE;
         if (nowMin > sr + 45 && nowMin < ss - 45) return SOLAR_DAY;
         if (nowMin >= ss - 45 && nowMin <= ss + 40) return SOLAR_SUNSET;
         return SOLAR_NIGHT;
+    }
+
+    static int getSolarPhase(Context ctx) {
+        int[] sun = getSunriseSunsetMinutes(ctx);
+        Calendar cal = Calendar.getInstance();
+        int nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+        return solarPhaseForMinute(nowMin, sun[0], sun[1]);
     }
 
     static String formatSunWindow(Context ctx) {
@@ -281,7 +334,7 @@ final class WeatherSyncEngine {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
-            conn.setRequestProperty("User-Agent", "NiagaraLocal/2.3.0");
+            conn.setRequestProperty("User-Agent", "MinimalistLauncher/3.2.0");
             if (conn.getResponseCode() != 200) return "";
             StringBuilder sb = new StringBuilder();
             try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"))) {
@@ -296,7 +349,7 @@ final class WeatherSyncEngine {
         }
     }
 
-    private static String wmoCodeToChinese(int code) {
+    static String wmoCodeToChinese(int code) {
         if (code == 0) return "晴";
         if (code == 1 || code == 2) return "多云";
         if (code == 3) return "阴";
@@ -312,7 +365,7 @@ final class WeatherSyncEngine {
         return "多云";
     }
 
-    private static String englishCondToChinese(String s) {
+    static String englishCondToChinese(String s) {
         if (s == null) return "多云";
         String l = s.toLowerCase(Locale.ROOT);
         if (l.contains("thunder")) return "雷雨";
@@ -325,7 +378,7 @@ final class WeatherSyncEngine {
         return "多云";
     }
 
-    private static String simplifyCondition(String cond) {
+    static String simplifyCondition(String cond) {
         if (cond == null) return "";
         String c = cond.trim();
         if (c.contains("雷")) return "雷雨";

@@ -23,12 +23,14 @@ public final class AppExecutors {
 
     private final ExecutorService diskIO;
     private final ExecutorService computation;
+    private final ExecutorService networkIO;
     private final Executor mainThread;
 
     private AppExecutors() {
         this.diskIO = createReclaimablePool(1, "Niagara-DiskIO");
         int cores = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
         this.computation = createReclaimablePool(cores, "Niagara-Compute");
+        this.networkIO = createReclaimablePool(2, "Niagara-NetIO");
         this.mainThread = new MainThreadExecutor();
     }
 
@@ -63,6 +65,10 @@ public final class AppExecutors {
 
     public ExecutorService computation() {
         return computation;
+    }
+
+    public ExecutorService networkIO() {
+        return networkIO;
     }
 
     public Executor mainThread() {

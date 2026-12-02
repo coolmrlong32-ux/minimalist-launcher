@@ -44,14 +44,40 @@ public class NotificationHubService extends NotificationListenerService {
         List<Notification.Action> plainActions = Collections.emptyList();
     }
 
+    /** 媒体通知双通道快照：为首页顶部媒体控制条提供 MediaSession.Token、标题/歌手与内容意图兜底。 */
+    static final class MediaNotifInfo {
+        final String pkg;
+        final String title;
+        final String artist;
+        final android.media.session.MediaSession.Token token;
+        final PendingIntent contentIntent;
+        final long postTime;
+        final boolean ongoing;
+
+        MediaNotifInfo(String pkg, String title, String artist,
+                       android.media.session.MediaSession.Token token,
+                       PendingIntent contentIntent, long postTime, boolean ongoing) {
+            this.pkg = pkg;
+            this.title = title;
+            this.artist = artist;
+            this.token = token;
+            this.contentIntent = contentIntent;
+            this.postTime = postTime;
+            this.ongoing = ongoing;
+        }
+    }
+
     static volatile Set<String> activePackages = Collections.emptySet();
     static volatile Map<String, NotifItem> latestByPkg = Collections.emptyMap();
     static volatile Map<String, List<NotifItem>> allByPkg = Collections.emptyMap();
     static volatile Map<String, Integer> countByPkg = Collections.emptyMap();
+    static volatile MediaNotifInfo activeMediaNotif = null;
     static volatile String weatherSummary = "";
     static volatile String weatherPackage = "";
     static volatile PendingIntent weatherIntent = null;
     static volatile Runnable uiCallback;
+    private static volatile Object uiCallbackOwnerToken;
+    private static volatile Object visibleOwnerToken;
     static volatile NotificationHubService instance;
 
     private static volatile boolean launcherVisible = false;
@@ -59,12 +85,37 @@ public class NotificationHubService extends NotificationListenerService {
     private static final long FOREGROUND_DEBOUNCE_MS = 180L;
 
     private final Handler coalesceHandler = new Handler(Looper.getMainLooper());
-    private final Runnable debouncedRebuildTask = this::rebuildSnapshot;
+    private final Runnable debouncedRebuildTask = this::dispatchBackgroundRebuild;
+    private final java.util.concurrent.atomic.AtomicBoolean rebuildInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile boolean rebuildPendingAgain = false;
 
     private static final Pattern TEMP_PATTERN = Pattern.compile("(-?\\d{1,2})\\s*[°℃]");
 
     static boolean isConnected() {
         return instance != null;
+    }
+
+    /** 带实例令牌注册回调：防止 Activity recreate() 时旧实例 onDestroy() 误清新建实例回调。 */
+    static void registerUiCallback(Object ownerToken, Runnable callback) {
+        uiCallbackOwnerToken = ownerToken;
+        uiCallback = callback;
+    }
+
+    static void unregisterUiCallback(Object ownerToken) {
+        if (ownerToken == null || ownerToken == uiCallbackOwnerToken) {
+            uiCallback = null;
+            uiCallbackOwnerToken = null;
+        }
+    }
+
+    static void setLauncherVisible(Object ownerToken, boolean visible) {
+        if (visible) {
+            visibleOwnerToken = ownerToken;
+            setLauncherVisible(true);
+        } else if (ownerToken == null || ownerToken == visibleOwnerToken) {
+            setLauncherVisible(false);
+        }
     }
 
     /** 通知服务可见性门控：切回前台且存在脏标记时单次合并刷新；退后台立即取消待定防抖任务。 */
@@ -82,9 +133,20 @@ public class NotificationHubService extends NotificationListenerService {
         }
     }
 
-    /** 请求系统重新绑定通知监听服务（API 24+，用于 ColorOS 临时回收/断连后的快速自愈）。 */
-    static boolean requestRebindSafe(Context ctx) {
+    private static boolean isListenerPermissionEnabled(Context ctx) {
         if (ctx == null) return false;
+        try {
+            String flat = android.provider.Settings.Secure.getString(
+                    ctx.getContentResolver(), "enabled_notification_listeners");
+            return flat != null && flat.contains(ctx.getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 请求系统重新绑定通知监听服务（API 24+，仅在用户仍授予通知使用权时触发）。 */
+    static boolean requestRebindSafe(Context ctx) {
+        if (ctx == null || !isListenerPermissionEnabled(ctx)) return false;
         try {
             NotificationListenerService.requestRebind(
                     new ComponentName(ctx.getApplicationContext(), NotificationHubService.class));
@@ -94,7 +156,7 @@ public class NotificationHubService extends NotificationListenerService {
         }
     }
 
-    private static boolean isWeatherNotification(String pkg, String title, String text) {
+    static boolean isWeatherNotification(String pkg, String title, String text) {
         String combined = ((title == null ? "" : title) + " " + (text == null ? "" : text));
         if (!TEMP_PATTERN.matcher(combined).find()) {
             return false;
@@ -112,7 +174,7 @@ public class NotificationHubService extends NotificationListenerService {
                 || combined.contains("霾") || combined.contains("风");
     }
 
-    private static String formatWeatherBadge(String title, String text) {
+    static String formatWeatherBadge(String title, String text) {
         String raw = ((title == null ? "" : title.trim()) + " " + (text == null ? "" : text.trim())).trim();
         if (raw.isEmpty()) return "";
 
@@ -141,7 +203,7 @@ public class NotificationHubService extends NotificationListenerService {
         snapshotDirty = true;
         if (launcherVisible) {
             coalesceHandler.removeCallbacks(debouncedRebuildTask);
-            rebuildSnapshot();
+            dispatchBackgroundRebuild();
         }
     }
 
@@ -154,6 +216,7 @@ public class NotificationHubService extends NotificationListenerService {
         latestByPkg = Collections.emptyMap();
         allByPkg = Collections.emptyMap();
         countByPkg = Collections.emptyMap();
+        activeMediaNotif = null;
         weatherSummary = "";
         weatherPackage = "";
         weatherIntent = null;
@@ -161,7 +224,9 @@ public class NotificationHubService extends NotificationListenerService {
         if (launcherVisible) {
             notifyLauncher();
         }
-        requestRebindSafe(this);
+        if (isListenerPermissionEnabled(this)) {
+            requestRebindSafe(this);
+        }
     }
 
     @Override
@@ -184,12 +249,33 @@ public class NotificationHubService extends NotificationListenerService {
         coalesceHandler.postDelayed(debouncedRebuildTask, FOREGROUND_DEBOUNCE_MS);
     }
 
+    private void dispatchBackgroundRebuild() {
+        if (!rebuildInFlight.compareAndSet(false, true)) {
+            rebuildPendingAgain = true;
+            return;
+        }
+        AppExecutors.getInstance().computation().execute(() -> {
+            try {
+                rebuildSnapshot();
+            } finally {
+                rebuildInFlight.set(false);
+                if (rebuildPendingAgain && launcherVisible) {
+                    rebuildPendingAgain = false;
+                    coalesceHandler.post(debouncedRebuildTask);
+                } else {
+                    rebuildPendingAgain = false;
+                }
+            }
+        });
+    }
+
     private void rebuildSnapshot() {
         snapshotDirty = false;
         Set<String> pkgs = new HashSet<>();
         Map<String, NotifItem> latestMap = new HashMap<>();
         Map<String, List<NotifItem>> listMap = new HashMap<>();
         Map<String, Integer> counts = new HashMap<>();
+        MediaNotifInfo bestMedia = null;
 
         String ongoingWeatherText = "";
         String ongoingWeatherPkg = "";
@@ -214,6 +300,33 @@ public class NotificationHubService extends NotificationListenerService {
                     if (textStr.isEmpty() && subTx != null) textStr = subTx.toString();
                     if (titleStr.isEmpty() && n.tickerText != null) titleStr = n.tickerText.toString();
 
+                    // 双通道捕获媒体通知（含 MediaSession.Token / CATEGORY_TRANSPORT / MediaStyle）
+                    android.media.session.MediaSession.Token mediaTok = null;
+                    if (ex != null) {
+                        try {
+                            Object tokObj = ex.getParcelable(Notification.EXTRA_MEDIA_SESSION);
+                            if (tokObj instanceof android.media.session.MediaSession.Token) {
+                                mediaTok = (android.media.session.MediaSession.Token) tokObj;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    String template = ex != null ? ex.getString(Notification.EXTRA_TEMPLATE, "") : "";
+                    boolean isMediaNotif = (mediaTok != null)
+                            || Notification.CATEGORY_TRANSPORT.equals(n.category)
+                            || (template != null && template.contains("MediaStyle"));
+                    if (isMediaNotif) {
+                        long mWhen = n.when > 0 ? n.when : sbn.getPostTime();
+                        boolean mOngoing = sbn.isOngoing();
+                        boolean better = (bestMedia == null)
+                                || (mediaTok != null && bestMedia.token == null)
+                                || (mOngoing && !bestMedia.ongoing && (mediaTok != null || bestMedia.token == null))
+                                || (mOngoing == bestMedia.ongoing && mWhen > bestMedia.postTime);
+                        if (better) {
+                            bestMedia = new MediaNotifInfo(
+                                    sbn.getPackageName(), titleStr, textStr, mediaTok, n.contentIntent, mWhen, mOngoing);
+                        }
+                    }
+
                     if (isWeatherNotification(sbn.getPackageName(), titleStr, textStr)) {
                         String badge = formatWeatherBadge(titleStr, textStr);
                         if (!badge.isEmpty()) {
@@ -230,10 +343,10 @@ public class NotificationHubService extends NotificationListenerService {
                     }
 
                     if (sbn.isOngoing()) continue;
-                    String pkgName = sbn.getPackageName();
-                    pkgs.add(pkgName);
                     if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) continue;
                     if (t == null && tx == null) continue;
+                    String pkgName = sbn.getPackageName();
+                    pkgs.add(pkgName);
 
                     long when = n.when > 0 ? n.when : sbn.getPostTime();
                     NotifItem item = new NotifItem();
@@ -291,6 +404,7 @@ public class NotificationHubService extends NotificationListenerService {
         latestByPkg = latestMap;
         allByPkg = listMap;
         countByPkg = counts;
+        activeMediaNotif = bestMedia;
         if (!ongoingWeatherText.isEmpty()) {
             weatherSummary = ongoingWeatherText;
             weatherPackage = ongoingWeatherPkg;
@@ -304,7 +418,7 @@ public class NotificationHubService extends NotificationListenerService {
             weatherPackage = "";
             weatherIntent = null;
         }
-        notifyLauncher();
+        coalesceHandler.post(NotificationHubService::notifyLauncher);
     }
 
     static boolean cancelByKey(String key) {

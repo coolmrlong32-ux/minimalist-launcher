@@ -204,27 +204,45 @@ final class AuroraBackdropView extends View {
         invalidate();
     }
 
-    private Bitmap ensureDesktopSceneBitmap(int w, int h, int styleIdx, int phase) {
-        int bw = Math.max(360, w / 2);
-        int bh = Math.max(720, h / 2);
+    private volatile boolean sceneRenderInFlight = false;
+
+    private Bitmap getOrRequestDesktopSceneBitmap(int w, int h, final int styleIdx, final int phase) {
+        final int bw = Math.max(360, w / 2);
+        final int bh = Math.max(720, h / 2);
         if (desktopSceneBmp != null && !desktopSceneBmp.isRecycled()
                 && desktopSceneStyle == styleIdx && desktopScenePhase == phase
                 && desktopSceneW == bw && desktopSceneH == bh) {
             return desktopSceneBmp;
         }
-        Bitmap old = desktopSceneBmp;
-        Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
-        Canvas cv = new Canvas(bmp);
-        drawSceneByStyle(cv, bw, bh, styleIdx, phase);
-        desktopSceneBmp = bmp;
-        desktopSceneStyle = styleIdx;
-        desktopScenePhase = phase;
-        desktopSceneW = bw;
-        desktopSceneH = bh;
-        if (old != null && old != bmp && !old.isRecycled()) {
-            old.recycle();
+        if (!sceneRenderInFlight) {
+            sceneRenderInFlight = true;
+            AppExecutors.getInstance().computation().execute(() -> {
+                Bitmap bmp = null;
+                try {
+                    bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                    Canvas cv = new Canvas(bmp);
+                    drawSceneByStyle(cv, bw, bh, styleIdx, phase);
+                    final Bitmap ready = bmp;
+                    post(() -> {
+                        Bitmap old = desktopSceneBmp;
+                        desktopSceneBmp = ready;
+                        desktopSceneStyle = styleIdx;
+                        desktopScenePhase = phase;
+                        desktopSceneW = bw;
+                        desktopSceneH = bh;
+                        sceneRenderInFlight = false;
+                        if (old != null && old != ready && !old.isRecycled()) {
+                            old.recycle();
+                        }
+                        postInvalidateOnAnimation();
+                    });
+                } catch (Throwable ignored) {
+                    if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                    sceneRenderInFlight = false;
+                }
+            });
         }
-        return bmp;
+        return (desktopSceneBmp != null && !desktopSceneBmp.isRecycled()) ? desktopSceneBmp : null;
     }
 
     @Override
@@ -250,15 +268,17 @@ final class AuroraBackdropView extends View {
             }
         } else {
             int styleIdx = Math.max(0, Math.min(5, theme.presetIdx));
-            Bitmap scene = ensureDesktopSceneBitmap(w, h, styleIdx, phase);
+            Bitmap scene = getOrRequestDesktopSceneBitmap(w, h, styleIdx, phase);
             dstRect.set(0, 0, w, h);
-            // 常态预放大 1.045 → 搜索态缩回 1.0：单次绘制实现平滑后退景深，彻底消除双层重影与露边
             float sc = SEARCH_BASE_SCALE - (SEARCH_BASE_SCALE - 1.0f) * searchProgress;
             int sceneSave = canvas.save();
             canvas.scale(sc, sc, w * 0.5f, h * 0.5f);
-            canvas.drawBitmap(scene, null, dstRect, bmpPaint);
+            if (scene != null) {
+                canvas.drawBitmap(scene, null, dstRect, bmpPaint);
+            } else {
+                canvas.drawColor(theme.baseBg);
+            }
 
-            // 叠加轻微流动极光光晕，让桌面保持柔和生命力
             if (unitOrbShaders != null && unitOrbShaders.length > 0 && animateFlow) {
                 float sec = (SystemClock.uptimeMillis() - t0) / 1000f;
                 float maxDim = Math.max(w, h);
@@ -310,10 +330,9 @@ final class AuroraBackdropView extends View {
             orbPaint.setAlpha(255);
         }
 
-        // 仅在触摸波浪交互期间按帧刷新光晕，待机静止时 0 后台唤醒
+        // 仅在触摸波浪交互期间按 VSync (120Hz) 同步刷新光晕，待机静止时 0 后台唤醒
         if (visible && animateFlow && !theme.useSystemWallpaper && unitOrbShaders != null && touchGlowStrength > 0.02f) {
-            removeCallbacks(frameTick);
-            postDelayed(frameTick, 28L);
+            postInvalidateOnAnimation();
         }
     }
 
@@ -332,12 +351,14 @@ final class AuroraBackdropView extends View {
         syncingDayNightWall = true;
         final Context appCtx = ctx.getApplicationContext();
         AppExecutors.getInstance().diskIO().execute(() -> {
+            Bitmap bmp = null;
             try {
-                Bitmap bmp = renderAuroraWallpaper(appCtx, styleIdx);
+                bmp = renderAuroraWallpaper(appCtx, styleIdx);
                 saveAndApplySystemWallpaper(appCtx, bmp);
                 prefs.edit().putInt("wall_applied_phase_v3", phase).apply();
             } catch (Throwable ignored) {
             } finally {
+                if (bmp != null && !bmp.isRecycled()) bmp.recycle();
                 syncingDayNightWall = false;
             }
         });
@@ -376,19 +397,25 @@ final class AuroraBackdropView extends View {
     static boolean isWallpaperBright(Context ctx) {
         Boolean b = cachedBright;
         if (b != null) return b;
-        return ctx.getSharedPreferences("niagara_local", Context.MODE_PRIVATE).getBoolean("wall_bright", true);
+        boolean val = ctx.getSharedPreferences("niagara_local", Context.MODE_PRIVATE).getBoolean("wall_bright", true);
+        cachedBright = val;
+        return val;
     }
 
     static int getWallpaperTopColor(Context ctx, int fallback) {
         Integer c = cachedTopColor;
         if (c != null) return c;
-        return ctx.getSharedPreferences("niagara_local", Context.MODE_PRIVATE).getInt("wall_top_color", fallback);
+        int val = ctx.getSharedPreferences("niagara_local", Context.MODE_PRIVATE).getInt("wall_top_color", fallback);
+        cachedTopColor = val;
+        return val;
     }
 
     static int getWallpaperBottomColor(Context ctx, int fallback) {
         Integer c = cachedBotColor;
         if (c != null) return c;
-        return ctx.getSharedPreferences("niagara_local", Context.MODE_PRIVATE).getInt("wall_bot_color", fallback);
+        int val = ctx.getSharedPreferences("niagara_local", Context.MODE_PRIVATE).getInt("wall_bot_color", fallback);
+        cachedBotColor = val;
+        return val;
     }
 
     static void saveAndApplySystemWallpaper(Context ctx, Bitmap bmp) throws Exception {

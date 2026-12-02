@@ -68,14 +68,14 @@ final class SettingsSheetController {
         void showReorderFavorites();
         void applyThemePreset(int styleIdx);
         void pickGalleryWallpaper();
-        void onDimPercentChanged(int pct);
+        void onDimPercentChanged(int pct, boolean commit);
         void onWallLockOnlyChanged(boolean lockOnly);
         void onFlowAnimChanged(boolean on);
         void showIconShapePicker();
         void showIconPackPicker();
         void onShowIconsChanged(boolean on);
         void showFontPicker();
-        void onTextScaleChanged(float scale);
+        void onTextScaleChanged(float scale, boolean commit);
         void onUse24HChanged(boolean use24h);
         void showClockStylePicker();
         String getCurrentStatusBarModeName();
@@ -93,7 +93,6 @@ final class SettingsSheetController {
         void showSearchEnginePicker();
         void onCoinLeftChanged(boolean left);
         void showCoinActionPicker();
-        void onBottomDockEnabledChanged(boolean on);
         void onPullLaunchChanged(boolean on);
         void onDoubleTapLockChanged(boolean on);
         void onInlineNotifChanged(boolean on);
@@ -106,7 +105,6 @@ final class SettingsSheetController {
         void importBackup();
         void openHomeSettings();
         void openBatteryOptimizationSettings();
-        void openAppDetailsSettings();
         void openColorOsBackgroundSettings();
         void openUsageAccessSettings();
         void openAccessibilitySettings();
@@ -158,7 +156,7 @@ final class SettingsSheetController {
 
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        String verName = "3.1.2";
+        String verName = "3.2.0";
         try {
             String vn = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             if (vn != null && !vn.isEmpty()) verName = vn;
@@ -244,13 +242,13 @@ final class SettingsSheetController {
                 () -> isIgnoringBatteryOpt(ctx), "去放行", host::openBatteryOptimizationSettings));
         addDivider(ctx, theme, dp, gHealth);
         statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_LOCK,
-                "无障碍手势服务（零唤醒模式）", "驱动双击锁屏与下拉通知栏，后台零窗口事件唤醒",
+                "无障碍手势服务（零唤醒模式）", "驱动一键系统多任务、双击锁屏与下拉通知栏，后台零唤醒",
                 GestureLockService::isRunning, "去开启", host::openAccessibilitySettings));
         addDivider(ctx, theme, dp, gHealth);
-        statusRefreshers.add(addNotifHealthRow(ctx, tf, host, theme, dp, gHealth, statusRefreshers));
+        statusRefreshers.add(addNotifHealthRow(ctx, dlg, tf, host, theme, dp, gHealth, statusRefreshers));
         addDivider(ctx, theme, dp, gHealth);
         statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_LAYERS,
-                "使用情况访问权限（推荐增强）", "仅前台按需同步跨应用切换与「最后关闭」记录",
+                "使用情况访问权限（推荐增强）", "仅前台增量同步近期应用记录，提升搜索与常用排序精准度",
                 () -> RecentAppsTracker.hasUsageAccessPermission(ctx), "去开启", host::openUsageAccessSettings));
         addDivider(ctx, theme, dp, gHealth);
         addSwitchRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_SHIELD,
@@ -332,7 +330,7 @@ final class SettingsSheetController {
             orb.setBackground(AuroraTheme.paletteOrbPreview(dp, i, sel, theme.isLight));
             orbWrap.addView(orb, new FrameLayout.LayoutParams(Math.round(34 * dp), Math.round(34 * dp), Gravity.CENTER));
             if (sel) {
-                TextView check = makeText(ctx, tf, 12f, AuroraTheme.isColorBright(AuroraTheme.PRESETS[i].baseBg) ? 0xFF141824 : 0xFFFFFFFF, true, "✓");
+                TextView check = makeText(ctx, tf, 12f, AuroraTheme.paletteOrbCheckColor(i, theme.isLight), true, "✓");
                 check.setGravity(Gravity.CENTER);
                 orbWrap.addView(check, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
             }
@@ -386,8 +384,8 @@ final class SettingsSheetController {
 
         addDivider(ctx, theme, dp, moreAppearanceBox);
         int curDim = prefs.getInt("dim_pct", 0);
-        addSliderRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_SUN, "壁纸暗化遮罩", curDim + "%", 70, curDim, val -> {
-            host.onDimPercentChanged(val);
+        addSliderRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_SUN, "壁纸暗化遮罩", curDim + "%", 70, curDim, (val, commit) -> {
+            host.onDimPercentChanged(val, commit);
             return val + "%";
         });
 
@@ -414,9 +412,9 @@ final class SettingsSheetController {
         float curScale = prefs.getFloat("text_scale", 1.0f);
         int scaleStep = Math.max(0, Math.min(7, Math.round((curScale - 0.85f) / 0.05f)));
         addSliderRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_FONT, "全局字号缩放",
-                String.format(Locale.ROOT, "%.0f%%", curScale * 100f), 7, scaleStep, val -> {
+                String.format(Locale.ROOT, "%.0f%%", curScale * 100f), 7, scaleStep, (val, commit) -> {
             float ns = 0.85f + val * 0.05f;
-            host.onTextScaleChanged(ns);
+            host.onTextScaleChanged(ns, commit);
             return String.format(Locale.ROOT, "%.0f%%", ns * 100f);
         });
 
@@ -482,7 +480,7 @@ final class SettingsSheetController {
                 prefs.getBoolean("one_hand_gravity_v1", true), host::onOneHandGravityChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_SPARK, "顶部一览媒体控制条", "播放音乐时自动浮现极简专辑封面与 2dp 进度线",
+        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_SPARK, "顶部一览媒体控制条", "播放音乐时自动浮现极简专辑封面与快捷播控",
                 prefs.getBoolean("show_media", true), host::onShowMediaChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
@@ -516,7 +514,7 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮轻点动作", "切换极速搜索、多任务后台、语音或隐藏",
+        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮轻点动作", "切换极速搜索、系统多任务后台、语音或隐藏",
                 host.getCurrentCoinActionName(), () -> {
             dlg.dismiss();
             host.showCoinActionPicker();
@@ -533,10 +531,6 @@ final class SettingsSheetController {
         addDivider(ctx, theme, dp, gGesture);
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_LOCK, "双击空白处熄屏锁屏", "点应用图标 0 延迟秒开，仅空白区响应双击锁屏",
                 prefs.getBoolean("double_tap_lock", true), host::onDoubleTapLockChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "桌面空白区左右滑快启", "左滑从左侧、右滑从右侧调出最后退出的应用",
-                prefs.getBoolean("bottom_quick_dock_v310", true), host::onBottomDockEnabledChanged);
 
         addDivider(ctx, theme, dp, gGesture);
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_BELL, "首页内嵌未读通知", "在对应常用应用名称下方显示最新消息摘要",
@@ -645,7 +639,7 @@ final class SettingsSheetController {
         return ok;
     }
 
-    private static Runnable addNotifHealthRow(final Context ctx, Typeface tf, final Host host, final AuroraTheme theme,
+    private static Runnable addNotifHealthRow(final Context ctx, final Dialog dlg, Typeface tf, final Host host, final AuroraTheme theme,
                                               final float dp, LinearLayout card, final List<Runnable> allRefreshers) {
         final LinearLayout row = makeBaseRow(ctx, dp);
         row.addView(makeIconWrap(ctx, theme, dp, VectorGlyphView.IC_BELL));
@@ -689,6 +683,7 @@ final class SettingsSheetController {
                 NotificationHubService.requestRebindSafe(ctx);
                 android.widget.Toast.makeText(ctx, "已请求系统重新连接通知服务…", android.widget.Toast.LENGTH_SHORT).show();
                 row.postDelayed(() -> {
+                    if (!dlg.isShowing()) return;
                     for (Runnable r : allRefreshers) r.run();
                     if (!NotificationHubService.isConnected()) {
                         host.openNotificationListenerSettings();
@@ -793,7 +788,7 @@ final class SettingsSheetController {
         card.addView(row);
     }
 
-    interface SliderCallback { String onValue(int progress); }
+    interface SliderCallback { String onValue(int progress, boolean commit); }
 
     private static void addSliderRow(Context ctx, Typeface tf, Host host, AuroraTheme theme, float dp,
                                      LinearLayout card, int iconType, String title, String initialValue,
@@ -825,11 +820,13 @@ final class SettingsSheetController {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser) {
-                    valTv.setText(cb.onValue(progress));
+                    valTv.setText(cb.onValue(progress, false));
                 }
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                valTv.setText(cb.onValue(seekBar.getProgress(), true));
+            }
         });
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.topMargin = Math.round(4 * dp);

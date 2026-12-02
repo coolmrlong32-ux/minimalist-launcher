@@ -380,20 +380,18 @@ final class AppPickerSheet {
                                 curIdx++;
                                 startRawY += stepPx;
                                 r.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                                updateDragRowLabels(listCol, keys, byKey);
+                                updateDragRowLabels(listCol, keys, byKey, curIdx);
                             } else if (dy < -stepPx * 0.7f && curIdx > 0) {
                                 Collections.swap(keys, curIdx, curIdx - 1);
                                 curIdx--;
                                 startRawY -= stepPx;
                                 r.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                                updateDragRowLabels(listCol, keys, byKey);
+                                updateDragRowLabels(listCol, keys, byKey, curIdx);
                             }
                             return true;
                         }
                         if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
-                            r.setAlpha(1f);
-                            r.setScaleX(1f);
-                            r.setScaleY(1f);
+                            updateDragRowLabels(listCol, keys, byKey, -1);
                             refreshUi[0].run();
                             return true;
                         }
@@ -455,9 +453,14 @@ final class AppPickerSheet {
         return dlg;
     }
 
-    private static void updateDragRowLabels(LinearLayout listCol, List<String> keys, Map<String, MainActivity.AppEntry> byKey) {
+    private static void updateDragRowLabels(LinearLayout listCol, List<String> keys,
+                                            Map<String, MainActivity.AppEntry> byKey, int activeIdx) {
         for (int i = 0; i < Math.min(listCol.getChildCount(), keys.size()); i++) {
             View child = listCol.getChildAt(i);
+            boolean active = (i == activeIdx);
+            child.setAlpha(active ? 0.85f : 1f);
+            child.setScaleX(active ? 1.02f : 1f);
+            child.setScaleY(active ? 1.02f : 1f);
             if (child instanceof LinearLayout && ((LinearLayout) child).getChildCount() >= 2) {
                 View tv = ((LinearLayout) child).getChildAt(1);
                 if (tv instanceof TextView) {
@@ -466,12 +469,6 @@ final class AppPickerSheet {
                 }
             }
         }
-    }
-
-    private static Dialog createFixedSheetDialog(Context ctx, AuroraTheme theme, float dp, java.util.function.Consumer<Void> unused) {
-        Dialog dlg = new Dialog(ctx);
-        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        return dlg;
     }
 
     private static void applySheetWindow(Dialog dlg, int height) {

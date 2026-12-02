@@ -115,15 +115,20 @@ final class LunarStatusEngine {
     }
 
     static String getLunarSummary() {
-        String term = currentOrNearestSolarTerm();
+        Calendar now = Calendar.getInstance();
+        return getLunarSummary(now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1, now.get(Calendar.DAY_OF_MONTH));
+    }
+
+    /** 纯 JVM 可测试农历摘要（year 如 2026，month1Based 为 1..12，day 为 1..31）。 */
+    static String getLunarSummary(int year, int month1Based, int day) {
+        String term = solarTerm(year, month1Based, day);
         try {
-            Calendar now = Calendar.getInstance();
             Calendar base = Calendar.getInstance();
             base.set(1900, Calendar.JANUARY, 31, 0, 0, 0);
             base.set(Calendar.MILLISECOND, 0);
 
             Calendar target = Calendar.getInstance();
-            target.set(now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH), 0, 0, 0);
+            target.set(year, month1Based - 1, day, 0, 0, 0);
             target.set(Calendar.MILLISECOND, 0);
 
             int offset = (int) Math.round((target.getTimeInMillis() - base.getTimeInMillis()) / 86400000.0);
@@ -142,50 +147,47 @@ final class LunarStatusEngine {
             int leap = leapMonth(lunarYear);
             boolean isLeap = false;
             int lunarMonth = 1;
-            while (lunarMonth < 13 && offset > 0) {
-                int temp;
-                if (leap > 0 && lunarMonth == (leap + 1) && !isLeap) {
-                    --lunarMonth;
-                    isLeap = true;
-                    temp = leapDays(lunarYear);
-                } else {
-                    temp = monthDays(lunarYear, lunarMonth);
-                }
-                if (isLeap && lunarMonth == (leap + 1)) {
+            while (lunarMonth <= 12) {
+                int mDays = monthDays(lunarYear, lunarMonth);
+                if (offset < mDays) {
                     isLeap = false;
+                    break;
                 }
-                if (offset < temp) break;
-                offset -= temp;
+                offset -= mDays;
+                if (leap > 0 && lunarMonth == leap) {
+                    int lDays = leapDays(lunarYear);
+                    if (offset < lDays) {
+                        isLeap = true;
+                        break;
+                    }
+                    offset -= lDays;
+                }
                 lunarMonth++;
             }
             int lunarDay = offset + 1;
 
             String mStr = (isLeap ? "闰" : "") + LUNAR_MONTHS[Math.max(0, Math.min(11, lunarMonth - 1))] + "月";
             String dStr = LUNAR_DAYS[Math.max(0, Math.min(29, lunarDay - 1))];
-            int idx = (lunarYear - 4) % 60;
-            if (idx < 0) idx += 60;
-
             return mStr + dStr + (term.isEmpty() ? "" : " · " + term);
         } catch (Throwable t) {
             return term.isEmpty() ? "四季安康" : term;
         }
     }
 
-    private static String currentOrNearestSolarTerm() {
-        Calendar cal = Calendar.getInstance();
-        int y = cal.get(Calendar.YEAR) % 100;
-        int m = cal.get(Calendar.MONTH);
-        int d = cal.get(Calendar.DAY_OF_MONTH);
+    static String solarTerm(int year, int month1Based, int day) {
+        int y = year % 100;
+        int m = Math.max(0, Math.min(11, month1Based - 1));
+        int leapAdjust = (month1Based <= 2) ? ((y - 1) / 4) : (y / 4);
 
         int idx1 = m * 2;
         int idx2 = m * 2 + 1;
-        int day1 = (int) (y * 0.2422 + TERM_C[idx1]) - (y - 1) / 4;
-        int day2 = (int) (y * 0.2422 + TERM_C[idx2]) - (y - 1) / 4;
+        int day1 = (int) (y * 0.2422 + TERM_C[idx1]) - leapAdjust;
+        int day2 = (int) (y * 0.2422 + TERM_C[idx2]) - leapAdjust;
 
-        if (d == day1) return SOLAR_TERMS[idx1];
-        if (d == day2) return SOLAR_TERMS[idx2];
-        if (d == day1 - 1) return "明日" + SOLAR_TERMS[idx1];
-        if (d == day2 - 1) return "明日" + SOLAR_TERMS[idx2];
+        if (day == day1) return SOLAR_TERMS[idx1];
+        if (day == day2) return SOLAR_TERMS[idx2];
+        if (day == day1 - 1) return "明日" + SOLAR_TERMS[idx1];
+        if (day == day2 - 1) return "明日" + SOLAR_TERMS[idx2];
         return "";
     }
 

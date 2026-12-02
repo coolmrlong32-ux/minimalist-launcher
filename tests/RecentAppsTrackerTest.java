@@ -17,6 +17,7 @@ public final class RecentAppsTrackerTest {
         testNewerActiveAppBeatsOlderClosedInQuickLaunch();
         testTimestampMapRoundTrip();
         testRelativeAgoFormatting();
+        testIncrementalUsageQueryWindow();
         System.out.println("[PASS] RecentAppsTrackerTest");
     }
 
@@ -128,6 +129,23 @@ public final class RecentAppsTrackerTest {
         assertStrEq("刚刚", RecentAppsTracker.formatRelativeAgo(now - 20_000L, now), "<1m");
         assertStrEq("5 分钟前", RecentAppsTracker.formatRelativeAgo(now - 5L * 60_000L, now), "5m");
         assertStrEq("2 小时前", RecentAppsTracker.formatRelativeAgo(now - 2L * 3600_000L, now), "2h");
+    }
+
+    private static void testIncrementalUsageQueryWindow() {
+        long now = 1_700_000_000_000L;
+        // 首次查询（lastQueryMs == 0）：回溯完整 6h 窗口
+        long firstStart = RecentAppsTracker.computeQueryStartMs(0L, now);
+        assertTrue(firstStart == now - 6L * 3600L * 1000L, "first query uses full 6h window");
+
+        // 增量查询（10 分钟前刚查过）：只回溯到 lastQueryMs - 5m（而非完整 6h）
+        long tenMinAgo = now - 10L * 60L * 1000L;
+        long deltaStart = RecentAppsTracker.computeQueryStartMs(tenMinAgo, now);
+        assertTrue(deltaStart == tenMinAgo - 5L * 60L * 1000L, "incremental delta overlaps by 5m");
+
+        // 超过 6h 未查过时仍受 6h 上限约束
+        long twoDaysAgo = now - 48L * 3600L * 1000L;
+        long clamped = RecentAppsTracker.computeQueryStartMs(twoDaysAgo, now);
+        assertTrue(clamped == now - 6L * 3600L * 1000L, "stale lastQueryMs clamped to 6h");
     }
 
     private static void assertTrue(boolean cond, String msg) {

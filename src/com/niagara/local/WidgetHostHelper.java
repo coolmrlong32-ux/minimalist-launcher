@@ -166,7 +166,10 @@ final class WidgetHostHelper {
             int id = data != null ? data.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId) : pendingWidgetId;
             if (resultCode == Activity.RESULT_OK && id >= 0) {
                 AppWidgetProviderInfo info = manager.getAppWidgetInfo(id);
-                int defaultH = info != null ? Math.max(88, Math.min(240, info.minHeight / 2)) : 136;
+                float density = Math.max(1f, act.getResources().getDisplayMetrics().density);
+                int defaultH = info != null
+                        ? Math.max(88, Math.min(220, Math.round(info.minHeight / density)))
+                        : 136;
                 commitPinnedWidget(prefs, id, defaultH);
                 if (onChanged != null) onChanged.run();
             } else if (id >= 0) {

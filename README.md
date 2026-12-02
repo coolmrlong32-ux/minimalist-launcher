@@ -1,14 +1,28 @@
-# 极简桌面 (Minimalist Launcher · v3.1.2)
+# 极简桌面 (Minimalist Launcher · v3.2.0)
 
-一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、零底部冗余横杠（系统底条上推直呼原生后台）、桌面空白区双向对称横滑快启最后退出应用、App Pop-up 关联子应用集合、动态未读通知浮现、自适应流体字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
+一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、纯净系统后台交互、稳定直达的顶部媒体控制条、App Pop-up 关联子应用集合、动态未读通知浮现、自适应流体字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
 
-## v3.1.2 新特性（Pop-up 网格居中修复 · 零底部横杠 · 桌面空白区左右双向快启）
+## v3.2.0 新特性（媒体条三症根治 · 纯净系统后台 · 120Hz 深度优化 · ColorOS 17 后台净化）
+- **根治首页顶部媒体控制条三大顽疾 ([`MainActivity`](src/com/niagara/local/MainActivity.java) + [`NiagaraHeaderView`](src/com/niagara/local/NiagaraHeaderView.java) + [`NotificationHubService`](src/com/niagara/local/NotificationHubService.java))**：
+  - **点击直达播放应用**：消除回桌面 900ms 绑定空窗（`onStart`/`onResume` 立即异步绑定 + 点击同步按需补绑），引入 API 34 BAL 显式授权与「`sessionActivity` → 媒体通知 `contentIntent` → `LauncherApps` 主入口 → `PackageManager`」四级兜底直达链；
+  - **切歌与播放/暂停 100% 响应**：播控按钮热区扩大至 `40dp × 40dp` + 触感反馈 + 乐观即时图标切换；补齐 `STATE_BUFFERING`/`CONNECTING` 识别、`TransportControls` 失败降级 `dispatchMediaButtonEvent` 与 `AudioManager` 系统媒体按键兜底；
+  - **彻底修复偶发不显示**：不再因切歌瞬间 `metadata == null` 跳过会话或丢弃监听；改用 `SessionToken` 判等；接入通知栏 `Notification.EXTRA_MEDIA_SESSION` 双通道采集，并建立 `TITLE → DISPLAY_TITLE → ALBUM → 通知标题 → 应用名` 五级标题兜底。
+- **彻底移除滑动快启最后应用浮层，专注纯净系统后台体验**：
+  - 删除 `EdgeQuickLaunchOverlay` 及桌面空白区横滑快启与设置开关；底部系统导航手势区完全放行（零抢占系统底条上推原生后台）；
+  - 强化悬浮按钮/快捷手势一键呼出系统原生多任务后台（带触感反馈、先清理浮层/搜索与软键盘，未授权时引导零唤醒无障碍开启）。
+- **120Hz 丝滑度、冷启动与 GPU/内存全链路优化 ([`IconShaper`](src/com/niagara/local/IconShaper.java) + [`LauncherPrefsStore`](src/com/niagara/local/LauncherPrefsStore.java))**：
+  - 修复重载时图标缓存签名失配导致全量重塑的 Bug，并改用共享超椭圆 `Path` + `ALPHA_8` 遮罩单张 Bitmap 塑形管线（分配锐减 75%）；
+  - 两阶段异步冷启动（图标包与磁盘缓存移出 `onCreate()` 主线程，主列表立即上屏，快捷方式异步后台索引）；`TRIM_MEMORY_BACKGROUND` 释放非首页 `rawIcon` 并按需异步懒加载；
+  - 移除 `NiagaraWaveView` 常驻硬件层释放 ~8–9MB GPU 显存；Pop-up 模糊合并为单一场景容器 1 次 GPU Pass；`StreamAdapter` 全面接入 `ViewHolder` 与克隆独立卡片背景；`AuroraBackdropView` 接入 120Hz VSync 柔光与半分辨率异步场景位图。
+- **ColorOS 17 后台卫生、搜索算法与细节修复 ([`AppSearchEngine`](src/com/niagara/local/AppSearchEngine.java) + [`PinyinEngine`](src/com/niagara/local/PinyinEngine.java) + [`QuickCalcEngine`](src/com/niagara/local/QuickCalcEngine.java) + [`LunarStatusEngine`](src/com/niagara/local/LunarStatusEngine.java))**：
+  - 修复 `recreate()` 清空通知回调竞态、通知快照移至后台线程构建、修复群组摘要幽灵红点；`RecentAppsTracker` 改用增量 `UsageEvents` 查询；`WeatherSyncEngine` 切入独立 `networkIO` 线程池与 15 分钟失败退避且 `onDraw()` 零定位 IPC；
+  - 词组级多音字（`zsyh` 招商银行 / `wyyyy` 网易云音乐 / `cq` 重庆）、T9 英文全词前缀（`247`→Chrome）、高频/近期决胜排序、多词快捷方式联合检索（`微信 扫一扫` / `wx sys`）；
+  - 计算器支持真实百分比与 `g/mm/ml/l/oz/mb/gb` 换算并过滤 `1x1` 误触发；修复闰月农历边界与 3–12 月节气公式；新增 6 套纯 JVM 单元测试（共 8 套全绿）。
+
+## v3.1.2 特性（Pop-up 网格居中修复 · 零底部横杠 · 桌面空白区左右双向快启）
 - **修复 Pop-up 卡片 2×3 快捷工具网格文字偏左错位 ([`PopupCardController`](src/com/niagara/local/PopupCardController.java))**：为「重命名 / 换图标 / 进文件夹 / 详情 / 隐藏 / 卸载」及文件夹编辑工具条显式设置 `WRAP_CONTENT` 与水平居中对齐，图标与文字像素级对称居中。
 - **彻底删除启动器自带底部横杠**：移除底部微胶囊条，界面底端 100% 留给系统原生白条，上推直接呼出 ColorOS 17 系统原生多任务后台，零双横条杂乱感。
-- **桌面空白区双向对称横滑快启 ([`EdgeQuickLaunchOverlay`](src/com/niagara/local/EdgeQuickLaunchOverlay.java))**：
-  - 在桌面空白区（含顶部留白、常用列表下方及右侧空白区）**向左滑**：毛玻璃预览胶囊随手指从**屏幕左侧**滑出，松手即从左侧启动最后退出的应用；
-  - 在桌面空白区**向右滑**：毛玻璃预览胶囊随手指从**屏幕右侧**滑出，松手即从右侧启动最后退出的应用（直接按在应用图标/名称上右滑仍保留打开 Pop-up 浮层）；
-  - 同向继续拖动按 `56dp` 步进切换最近退出队列，往回退松手安全取消，静默态保持 `GONE` 零绘制开销。
+- **历史方案（v3.2.0 已精简移除）**：曾在桌面空白区提供左右横滑预览快启最后退出应用，v3.2.0 起依极简纯粹原则移除并全面聚焦系统原生后台。
 
 ## v3.1.1 特性（关键视觉 Bug 修复 · 移除自绘堆叠 · 120Hz 丝滑度深度优化）
 - **底部直呼系统原生多任务后台（移除自绘堆叠冗余层）**：移除自绘 `StackedRecentsOverlay`，精简内存与绘制链路；[`BottomQuickDockBar`](src/com/niagara/local/BottomQuickDockBar.java) 收窄为低存在感轻量微胶囊（消除与系统手势白条叠成「双横条」的杂乱感），上滑/轻点通过零事件唤醒无障碍服务直接呼出 ColorOS 17 系统原生真实缩略图堆叠后台，同时完整保留左右滑动秒启「最后关闭 / 刚离开」应用浮岛。

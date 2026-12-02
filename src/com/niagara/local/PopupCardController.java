@@ -83,6 +83,9 @@ final class PopupCardController {
         void onPopupVisibilityChanged(boolean showing);
     }
 
+    private static final android.view.animation.PathInterpolator POPUP_EASE =
+            new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f);
+
     private final Host host;
     private FrameLayout activeScrim;
     private int touchSlopPx = 0;
@@ -727,12 +730,11 @@ final class PopupCardController {
             replyIn.setHintTextColor((theme.textSecondary & 0x00FFFFFF) | 0x88000000);
             replyIn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f);
             replyIn.setSingleLine(true);
+            replyIn.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
             replyIn.setBackground(null);
             replyIn.setPadding(0, dp(4), dp(6), dp(4));
             replyRow.addView(replyIn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView send = makeText("发送", 12.5f, theme.accent, true);
-            send.setPadding(dp(8), dp(4), dp(6), dp(4));
-            send.setOnClickListener(v -> {
+            final Runnable submitReply = () -> {
                 String msg = replyIn.getText().toString().trim();
                 if (msg.isEmpty()) return;
                 if (NotificationHubService.sendQuickReply(act, n, msg)) {
@@ -741,7 +743,18 @@ final class PopupCardController {
                 } else {
                     Toast.makeText(act, "回复失败，请进入应用回复", Toast.LENGTH_SHORT).show();
                 }
+            };
+            replyIn.setOnEditorActionListener((tv, actionId, event) -> {
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+                        || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                    submitReply.run();
+                    return true;
+                }
+                return false;
             });
+            TextView send = makeText("发送", 12.5f, theme.accent, true);
+            send.setPadding(dp(8), dp(4), dp(6), dp(4));
+            send.setOnClickListener(v -> submitReply.run());
             replyRow.addView(send);
             row.addView(replyRow);
         }
@@ -749,7 +762,15 @@ final class PopupCardController {
         if (n.contentIntent != null) {
             row.setOnClickListener(v -> {
                 try {
-                    n.contentIntent.send();
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        android.os.Bundle balOpts = android.app.ActivityOptions.makeBasic()
+                                .setPendingIntentBackgroundActivityStartMode(
+                                        android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                                .toBundle();
+                        n.contentIntent.send(act, 0, null, null, null, null, balOpts);
+                    } else {
+                        n.contentIntent.send();
+                    }
                     dismiss(true);
                 } catch (Throwable t) {
                     Toast.makeText(act, "通知跳转已失效", Toast.LENGTH_SHORT).show();
@@ -925,8 +946,15 @@ final class PopupCardController {
             } else {
                 imeBot = insets.getSystemWindowInsetBottom();
             }
-            int cardBottom = curMetrics[0] + curMetrics[1];
             int visibleBottom = rootH - imeBot - dp(12);
+            int availHeightForIme = Math.max(dp(120), visibleBottom - availTop);
+            int targetH = (imeBot > dp(100)) ? Math.min(curMetrics[1], availHeightForIme) : curMetrics[1];
+            ViewGroup.LayoutParams rawLp = card.getLayoutParams();
+            if (rawLp instanceof FrameLayout.LayoutParams && rawLp.height != targetH) {
+                rawLp.height = targetH;
+                card.setLayoutParams(rawLp);
+            }
+            int cardBottom = curMetrics[0] + targetH;
             float shiftY = 0f;
             if (imeBot > dp(100) && cardBottom > visibleBottom) {
                 shiftY = -Math.min(cardBottom - visibleBottom, Math.max(0, curMetrics[0] - availTop));
@@ -951,7 +979,7 @@ final class PopupCardController {
         scrim.setAlpha(0f);
         scrim.animate().alpha(1f).setDuration(145).withLayer().start();
         card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(185)
-                .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                .setInterpolator(POPUP_EASE)
                 .withLayer().start();
     }
 }

@@ -105,10 +105,10 @@ final class IconPackManager {
         iconScale = 1.0f;
 
         if (pkg.isEmpty() || ctx == null) return;
+        XmlPullParser parser = null;
+        InputStream assetStream = null;
         try {
             packRes = ctx.getPackageManager().getResourcesForApplication(pkg);
-            XmlPullParser parser = null;
-            InputStream assetStream = null;
             int xmlId = packRes.getIdentifier("appfilter", "xml", pkg);
             if (xmlId != 0) {
                 parser = packRes.getXml(xmlId);
@@ -132,7 +132,6 @@ final class IconPackManager {
                         String comp = parser.getAttributeValue(null, "component");
                         String draw = parser.getAttributeValue(null, "drawable");
                         if (comp != null && draw != null && !draw.isEmpty()) {
-                            componentMap.put(comp, draw);
                             componentMap.put(comp.toLowerCase(Locale.ROOT), draw);
                             seenDrawables.add(draw);
                         }
@@ -160,11 +159,15 @@ final class IconPackManager {
                 event = parser.next();
             }
             allDrawableNames.addAll(seenDrawables);
+        } catch (Throwable ignored) {
+            packRes = null;
+        } finally {
+            if (parser instanceof android.content.res.XmlResourceParser) {
+                try { ((android.content.res.XmlResourceParser) parser).close(); } catch (Throwable ignored) {}
+            }
             if (assetStream != null) {
                 try { assetStream.close(); } catch (Throwable ignored) {}
             }
-        } catch (Throwable ignored) {
-            packRes = null;
         }
     }
 
@@ -193,9 +196,8 @@ final class IconPackManager {
         loadPack(ctx, activePkg);
         if (packRes == null) return null;
 
-        String key1 = "ComponentInfo{" + comp.getPackageName() + "/" + comp.getClassName() + "}";
-        String drawName = componentMap.get(key1);
-        if (drawName == null) drawName = componentMap.get(key1.toLowerCase(Locale.ROOT));
+        String key = ("ComponentInfo{" + comp.getPackageName() + "/" + comp.getClassName() + "}").toLowerCase(Locale.ROOT);
+        String drawName = componentMap.get(key);
         if (drawName != null) {
             Drawable d = loadDrawableByName(ctx, activePkg, drawName);
             if (d != null) return d;
