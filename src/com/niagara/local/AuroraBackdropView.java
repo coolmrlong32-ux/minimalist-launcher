@@ -223,7 +223,7 @@ final class AuroraBackdropView extends View {
                     Canvas cv = new Canvas(bmp);
                     drawSceneByStyle(cv, bw, bh, styleIdx, phase);
                     final Bitmap ready = bmp;
-                    post(() -> {
+                    boolean posted = post(() -> {
                         Bitmap old = desktopSceneBmp;
                         desktopSceneBmp = ready;
                         desktopSceneStyle = styleIdx;
@@ -236,6 +236,10 @@ final class AuroraBackdropView extends View {
                         }
                         postInvalidateOnAnimation();
                     });
+                    if (!posted) {
+                        if (!ready.isRecycled()) ready.recycle();
+                        sceneRenderInFlight = false;
+                    }
                 } catch (Throwable ignored) {
                     if (bmp != null && !bmp.isRecycled()) bmp.recycle();
                     sceneRenderInFlight = false;

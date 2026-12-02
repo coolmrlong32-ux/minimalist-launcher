@@ -1,6 +1,13 @@
-# 极简桌面 (Minimalist Launcher · v3.2.0)
+# 极简桌面 (Minimalist Launcher · v3.2.1)
 
 一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、纯净系统后台交互、稳定直达的顶部媒体控制条、App Pop-up 关联子应用集合、动态未读通知浮现、自适应流体字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
+
+## v3.2.1 紧急修复（启动兼容加固 · 左边缘零遮挡 · 四级应用启动兜底链）
+- **桌面冷启动兼容彻底加固 ([`MainActivity`](src/com/niagara/local/MainActivity.java) + [`NiagaraWaveView`](src/com/niagara/local/NiagaraWaveView.java) + [`PopupCardController`](src/com/niagara/local/PopupCardController.java) + [`LauncherPrefsStore`](src/com/niagara/local/LauncherPrefsStore.java))**：
+  - 将 `WindowInsetsController` 状态栏/导航栏明暗设置移至 `setContentView()` 之后并增加全量 `try/catch` 与 `setSystemUiVisibility` 降级兜底，根治部分 OEM/ColorOS ROM 在 `DecorView` 未就绪前调用 `getInsetsController()` 导致的静默启动失败；
+  - 将 `PathInterpolator`/`OvershootInterpolator` 从类静态初始化块（`<clinit>`）迁至实例字段，消除静态加载期 JNI 初始化风险；加固 `LauncherPrefsStore.refreshScalars()` 类型容错与 `AuroraBackdropView` 离屏回调释放。
+- **左边缘隐形波浪零遮挡与触控防卡死**：将静默态左手波浪热区收窄至 `18dp`（严格位于列表 `22dp` 左边距内，不再遮挡左侧应用图标）；在 `onPause`/`onResume`/`onWindowFocusChanged(false)` 及非边缘按下时自动复位 `isWaveScrubbing`，并将波浪松手保护窗口缩短至 `120ms`。
+- **四级应用启动安全兜底链 + 异步 WebAPK 恢复**：`launchApp()` 升级为「`LauncherApps(带过渡动画)` → `LauncherApps(无选项)` → 显式 `ACTION_MAIN/LAUNCHER` Intent → `PackageManager.getLaunchIntentForPackage`」四级启动链，快捷方式同步补齐兜底；后台 Stage-2 异步恢复 `org.chromium.webapk.*` PWA 发现，零冷启动耗时。
 
 ## v3.2.0 新特性（媒体条三症根治 · 纯净系统后台 · 120Hz 深度优化 · ColorOS 17 后台净化）
 - **根治首页顶部媒体控制条三大顽疾 ([`MainActivity`](src/com/niagara/local/MainActivity.java) + [`NiagaraHeaderView`](src/com/niagara/local/NiagaraHeaderView.java) + [`NotificationHubService`](src/com/niagara/local/NotificationHubService.java))**：

@@ -219,8 +219,8 @@ public class MainActivity extends Activity {
     // 完整字母序列（开启自适应字母导轨时按已安装应用动态精简）
     private static final String WAVE_SYMBOLS = "★ABCDEFGHIJKLMNOPQRSTUVWXYZ#";
     private static final String PREF_FILE = "niagara_local";
-    private static final PathInterpolator FLUID_EASE = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
-    private static final PathInterpolator SEARCH_EASE = new PathInterpolator(0.25f, 0.1f, 0.25f, 1.0f);
+    private final PathInterpolator fluidEase = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
+    private final PathInterpolator searchEase = new PathInterpolator(0.25f, 0.1f, 0.25f, 1.0f);
 
     // 配置键
     private static final String K_FAVS = "favs";
@@ -413,16 +413,19 @@ public class MainActivity extends Activity {
         dpUnit = getResources().getDisplayMetrics().density;
 
         // ColorOS 17 一次性平滑迁移：默认切入智能记忆模式，释放冗余前台服务槽位
-        if (ColorOsBackgroundPolicy.migrateKeepAlivePolicyIfNeeded(prefs)) {
-            KeepAliveService.stopServiceSafely(this);
-        }
+        try {
+            if (ColorOsBackgroundPolicy.migrateKeepAlivePolicyIfNeeded(prefs)) {
+                KeepAliveService.stopServiceSafely(this);
+            }
+        } catch (Throwable ignored) {}
 
         applyThemeAndWindowFlags();
         virtualSettingsApp = createSettingsAppEntry();
         popupController = createPopupController();
         setContentView(buildNiagaraWorkspace());
-        refreshHeroStatusWidgets();
-        refreshHomeWidgets();
+        applySystemBarAppearance();
+        try { refreshHeroStatusWidgets(); } catch (Throwable ignored) {}
+        try { refreshHomeWidgets(); } catch (Throwable ignored) {}
 
         // 图标包解析与磁盘缓存恢复全量移出 onCreate() 主线程
         final String activePackPkg = prefsStore.getIconPackPkg();
@@ -439,7 +442,9 @@ public class MainActivity extends Activity {
         }
         readDiskAppCacheAsync();
         loadInstalledAppsAsync();
-        launcherApps.registerCallback(pkgChangeCallback, uiHandler);
+        try {
+            if (launcherApps != null) launcherApps.registerCallback(pkgChangeCallback, uiHandler);
+        } catch (Throwable ignored) {}
 
         NotificationHubService.registerUiCallback(lifecycleToken, () -> {
             if (!isStarted) return;
@@ -450,7 +455,7 @@ public class MainActivity extends Activity {
         });
 
         gestureDetector = new GestureDetector(this, screenGestureListener);
-        registerAndroid13BackCallback();
+        try { registerAndroid13BackCallback(); } catch (Throwable ignored) {}
     }
 
     private void registerDateChangeReceiver() {
@@ -516,6 +521,8 @@ public class MainActivity extends Activity {
         hasWindowFocusNow = hasFocus;
         if (hasFocus) {
             resetLockFlags();
+        } else {
+            isWaveScrubbing = false;
         }
     }
 
@@ -603,6 +610,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         isResumed = true;
+        isWaveScrubbing = false;
         lastResumeUptime = SystemClock.uptimeMillis();
         requestHighestRefreshRate();
 
@@ -628,6 +636,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         isResumed = false;
+        isWaveScrubbing = false;
         if (popupController != null) popupController.dismiss(false);
         uiHandler.removeCallbacks(resumeRefreshTask);
         if (backdropView != null) backdropView.setScreenVisible(false);
@@ -761,40 +770,53 @@ public class MainActivity extends Activity {
         textScale = prefs.getFloat(K_TEXT_SCALE, 1.0f);
 
         Window win = getWindow();
-        if (Build.VERSION.SDK_INT >= 29) {
-            win.setNavigationBarContrastEnforced(false);
-            win.setStatusBarContrastEnforced(false);
-        }
-        win.setStatusBarColor(Color.TRANSPARENT);
-        win.setNavigationBarColor(Color.TRANSPARENT);
-
-        if (Build.VERSION.SDK_INT >= 30) {
-            win.setDecorFitsSystemWindows(false);
-            android.view.WindowInsetsController wic = win.getInsetsController();
-            if (wic != null) {
-                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                wic.setSystemBarsAppearance(theme.isLight ? mask : 0, mask);
+        if (win != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    win.setNavigationBarContrastEnforced(false);
+                    win.setStatusBarContrastEnforced(false);
+                }
+                win.setStatusBarColor(Color.TRANSPARENT);
+                win.setNavigationBarColor(Color.TRANSPARENT);
+                if (Build.VERSION.SDK_INT >= 30) {
+                    win.setDecorFitsSystemWindows(false);
+                }
+            } catch (Throwable ignored) {}
+            if (theme.useSystemWallpaper) {
+                win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
+                win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            } else {
+                win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
+                win.setBackgroundDrawable(new ColorDrawable(theme.baseBg));
             }
-        } else {
-            int sysFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-            if (theme.isLight) {
-                sysFlags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            }
-            win.getDecorView().setSystemUiVisibility(sysFlags);
-        }
-        if (theme.useSystemWallpaper) {
-            win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        } else {
-            win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-            win.setBackgroundDrawable(new ColorDrawable(theme.baseBg));
         }
         requestHighestRefreshRate();
         cachedFavCardNormal = theme.favRowSurface(dpUnit, false);
         cachedFavCardNotif = theme.favRowSurface(dpUnit, true);
+    }
+
+    /** 在 setContentView() 之后配置状态栏/导航栏明暗图标，彻底规避部分 OEM ROM 在 DecorView 未就绪时调用 getInsetsController() 的兼容风险。 */
+    private void applySystemBarAppearance() {
+        try {
+            Window win = getWindow();
+            if (win == null) return;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController wic = win.getInsetsController();
+                if (wic != null) {
+                    int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    wic.setSystemBarsAppearance(theme != null && theme.isLight ? mask : 0, mask);
+                    return;
+                }
+            }
+            int sysFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (theme != null && theme.isLight) {
+                sysFlags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            win.getDecorView().setSystemUiVisibility(sysFlags);
+        } catch (Throwable ignored) {}
     }
 
     private int dp(float v) { return Math.round(v * dpUnit); }
@@ -1313,7 +1335,7 @@ public class MainActivity extends Activity {
 
         final ValueAnimator anim = ValueAnimator.ofFloat(1f, 0f);
         anim.setDuration(WAVE_REBOUND_MS);
-        anim.setInterpolator(FLUID_EASE);
+        anim.setInterpolator(fluidEase);
         anim.addUpdateListener(va -> {
             float v = (float) va.getAnimatedValue();
             for (int i = 0; i < views.size(); i++) {
@@ -1390,7 +1412,7 @@ public class MainActivity extends Activity {
                 .alpha(1f)
                 .translationY(0f)
                 .setDuration(175L)
-                .setInterpolator(FLUID_EASE)
+                .setInterpolator(fluidEase)
                 .withLayer()
                 .start();
     }
@@ -1547,7 +1569,7 @@ public class MainActivity extends Activity {
         updateSearchTransition(searchTransitionProgress);
         final ValueAnimator anim = ValueAnimator.ofFloat(searchTransitionProgress, on ? 1f : 0f);
         anim.setDuration(SEARCH_TRANSITION_MS);
-        anim.setInterpolator(SEARCH_EASE);
+        anim.setInterpolator(searchEase);
         anim.addUpdateListener(va -> updateSearchTransition((float) va.getAnimatedValue()));
         anim.addListener(new AnimatorListenerAdapter() {
             @Override
@@ -2361,9 +2383,15 @@ public class MainActivity extends Activity {
                     touchDownInHeader = true;
                 }
                 int w = getWindow().getDecorView().getWidth();
-                int edgeGuard = dp(46);
-                boolean inWaveEdge = (touchStartX > w - edgeGuard) || (touchStartX < edgeGuard);
+                int leftEdgeGuard = dp(20);
+                int rightEdgeGuard = dp(44);
+                boolean inWaveEdge = (touchStartX > w - rightEdgeGuard) || (touchStartX < leftEdgeGuard);
                 touchDownInWaveEdge = inWaveEdge;
+                if (!inWaveEdge
+                        && (rightWaveBar == null || !rightWaveBar.isScrubbing())
+                        && (leftGhostWaveBar == null || !leftGhostWaveBar.isScrubbing())) {
+                    isWaveScrubbing = false;
+                }
 
                 // 按在悬浮圆钮上时豁免列表拦截，确保点击与四向手势 100% 灵敏
                 if (coinButton != null && coinButton.getVisibility() == View.VISIBLE) {
@@ -2573,7 +2601,7 @@ public class MainActivity extends Activity {
             if (searchActive || !prefs.getBoolean(K_DOUBLE_TAP_LOCK, true)) return false;
             if (touchDownOnAppRow || touchDownInHeader || touchDownOnCoin || touchDownInBottomNav) return false;
             int w = getWindow().getDecorView().getWidth();
-            if (e.getRawX() > w - dp(46) || e.getRawX() < dp(46)) return false;
+            if (e.getRawX() > w - dp(44) || e.getRawX() < dp(20)) return false;
             long now = SystemClock.uptimeMillis();
             if (now - lastDoubleTapLock < 2000) return true;
             lastDoubleTapLock = now;
@@ -2586,7 +2614,7 @@ public class MainActivity extends Activity {
             if (e1 == null || e2 == null || touchDownOnCoin || touchDownInBottomNav) return false;
             int w = getWindow().getDecorView().getWidth();
             int h = getWindow().getDecorView().getHeight();
-            if (isWaveScrubbing || e1.getRawX() > w - dp(50) || e1.getRawX() < dp(46)) return false;
+            if (isWaveScrubbing || e1.getRawX() > w - dp(46) || e1.getRawX() < dp(20)) return false;
             if (h > 0 && e1.getRawY() > h - currentNavBottomPx - dp(24)) return false;
 
             float dy = e2.getY() - e1.getY();
@@ -2870,8 +2898,9 @@ public class MainActivity extends Activity {
                 }
             });
 
-            // Stage 2: 后台异步预索引应用内快捷方式（如微信扫一扫、支付宝付款码），不阻塞首屏
+            // Stage 2: 后台异步预索引应用内快捷方式 + 扫描浏览器 WebAPK 独立 PWA，完全不阻塞首屏
             final List<ShortcutSearchEntry> shortcutEntries = new ArrayList<>();
+            final List<AppEntry> webApks = new ArrayList<>();
             try {
                 if (launcherApps.hasShortcutHostPermission()) {
                     for (AppEntry a : loaded) {
@@ -2889,10 +2918,45 @@ public class MainActivity extends Activity {
                     }
                 }
             } catch (Throwable ignored) {}
+            try {
+                PackageManager pm = getPackageManager();
+                Set<String> loadedPkgs = new HashSet<>(loaded.size() * 2);
+                for (AppEntry ex : loaded) {
+                    if (ex.component != null) loadedPkgs.add(ex.component.getPackageName());
+                }
+                List<PackageInfo> installedPackages = pm.getInstalledPackages(0);
+                for (PackageInfo pi : installedPackages) {
+                    if (pi.packageName == null || !pi.packageName.startsWith("org.chromium.webapk.")) continue;
+                    if (loadedPkgs.contains(pi.packageName)) continue;
+                    Intent launchIntent = pm.getLaunchIntentForPackage(pi.packageName);
+                    if (launchIntent == null) continue;
+                    ComponentName cn = launchIntent.getComponent();
+                    if (cn == null) cn = new ComponentName(pi.packageName, "Main");
+                    CharSequence lb = pi.applicationInfo != null ? pi.applicationInfo.loadLabel(pm) : null;
+                    AppEntry wa = buildAppEntry(cn, Process.myUserHandle(), lb != null ? lb.toString().trim() : pi.packageName);
+                    try {
+                        if (pi.applicationInfo != null) wa.rawIcon = pi.applicationInfo.loadIcon(pm);
+                    } catch (Throwable ignored) {}
+                    shapeIconInBg(wa);
+                    webApks.add(wa);
+                    loadedPkgs.add(pi.packageName);
+                }
+            } catch (Throwable ignored) {}
             uiHandler.post(() -> {
                 cachedShortcuts.clear();
                 cachedShortcuts.addAll(shortcutEntries);
-                if (searchActive && searchInput != null && searchInput.getText().length() >= 2) {
+                boolean addedWebApk = false;
+                for (AppEntry wa : webApks) {
+                    if (!allAppsByKey.containsKey(wa.idKey)) {
+                        allApps.add(wa);
+                        addedWebApk = true;
+                    }
+                }
+                if (addedWebApk) {
+                    sortAppList(allApps);
+                    rebuildAllAppsIndex();
+                    rebuildStreamRows();
+                } else if (searchActive && searchInput != null && searchInput.getText().length() >= 2) {
                     rebuildStreamRows();
                 }
             });
@@ -3699,7 +3763,7 @@ public class MainActivity extends Activity {
                 final LinearLayout rowAnchor = outerWrap;
                 final AppRowHolder holderRef = h;
                 cardRow.setOnClickListener(v -> {
-                    if (isWaveScrubbing || (SystemClock.uptimeMillis() - lastWaveReleaseMs) < 220L) {
+                    if (isWaveScrubbing || (lastWaveReleaseMs > 0L && (SystemClock.uptimeMillis() - lastWaveReleaseMs) < 120L)) {
                         return;
                     }
                     if (holderRef.boundApp == null) return;
@@ -4092,6 +4156,7 @@ public class MainActivity extends Activity {
     }
 
     private void launchApp(AppEntry app, View sourceView) {
+        if (app == null) return;
         if (app == virtualSettingsApp) {
             hideSoftKeyboard();
             openControlCenterSheet();
@@ -4126,16 +4191,18 @@ public class MainActivity extends Activity {
                 opts = ActivityOptions.makeBasic().toBundle();
             }
 
+            UserHandle targetUser = app.user != null ? app.user : Process.myUserHandle();
+            boolean launched = false;
+
             if (app.isShortcut) {
-                boolean launched = false;
                 // 1. 系统快捷方式：优先使用 LauncherApps 原生启动
-                if (app.shortcutInfo != null) {
+                if (app.shortcutInfo != null && launcherApps != null) {
                     try {
                         launcherApps.startShortcut(app.shortcutInfo, null, opts);
                         launched = true;
                     } catch (Throwable t1) {
                         try {
-                            launcherApps.startShortcut(app.shortcutInfo.getPackage(), app.shortcutInfo.getId(), null, opts, app.user != null ? app.user : Process.myUserHandle());
+                            launcherApps.startShortcut(app.shortcutInfo.getPackage(), app.shortcutInfo.getId(), null, null, targetUser);
                             launched = true;
                         } catch (Throwable t2) {
                             launched = false;
@@ -4147,12 +4214,57 @@ public class MainActivity extends Activity {
                     if (launchWebShortcutAsStandalone(app, opts)) {
                         launched = true;
                     } else if (app.shortcutIntent != null) {
-                        startActivity(app.shortcutIntent, opts);
-                        launched = true;
+                        try {
+                            startActivity(app.shortcutIntent, opts);
+                            launched = true;
+                        } catch (Throwable ignored) {
+                            startActivity(app.shortcutIntent);
+                            launched = true;
+                        }
+                    } else if (app.component != null) {
+                        Intent pkgFallback = getPackageManager().getLaunchIntentForPackage(app.component.getPackageName());
+                        if (pkgFallback != null) {
+                            pkgFallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(pkgFallback);
+                            launched = true;
+                        }
                     }
                 }
             } else {
-                launcherApps.startMainActivity(app.component, app.user, sourceBounds, opts);
+                // 四级安全启动链：LauncherApps(带动画) → LauncherApps(无选项) → 显式 Component Intent → PackageManager 兜底
+                if (launcherApps != null && app.component != null) {
+                    try {
+                        launcherApps.startMainActivity(app.component, targetUser, sourceBounds, opts);
+                        launched = true;
+                    } catch (Throwable t1) {
+                        try {
+                            launcherApps.startMainActivity(app.component, targetUser, null, null);
+                            launched = true;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                if (!launched && app.component != null && targetUser.equals(Process.myUserHandle())) {
+                    try {
+                        Intent explicit = new Intent(Intent.ACTION_MAIN)
+                                .addCategory(Intent.CATEGORY_LAUNCHER)
+                                .setComponent(app.component)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                        startActivity(explicit);
+                        launched = true;
+                    } catch (Throwable ignored) {}
+                }
+                if (!launched && app.component != null) {
+                    Intent fallback = getPackageManager().getLaunchIntentForPackage(app.component.getPackageName());
+                    if (fallback != null) {
+                        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                        startActivity(fallback);
+                        launched = true;
+                    }
+                }
+            }
+
+            if (!launched) {
+                throw new IllegalStateException("launch failed for " + app.idKey);
             }
 
             // 2. 启动记录放入后台线程计算，主线程 0 负载
