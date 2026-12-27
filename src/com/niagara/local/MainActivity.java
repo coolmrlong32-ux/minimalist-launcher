@@ -1476,7 +1476,7 @@ public class MainActivity extends Activity {
         if (extraSpace <= dp(24)) {
             spacer = dp(12);
         } else if (niagaraHeaderView.hasPinnedWidgetsVisible() || niagaraHeaderView.isMediaVisible()) {
-            spacer = Math.max(dp(12), Math.min(dp(32), Math.round(extraSpace * 0.25f)));
+            spacer = Math.max(dp(14), Math.min(dp(26), Math.round(extraSpace * 0.20f)));
         } else {
             spacer = Math.max(dp(18), Math.min(Math.round(extraSpace * 0.62f), availH / 2));
             int skyMin = Math.round(getResources().getDisplayMetrics().heightPixels * 0.14f);
@@ -2266,7 +2266,7 @@ public class MainActivity extends Activity {
             @Override public Drawable getAppIcon(AppEntry app) { return getShapedIcon(app); }
             @Override public View findRowIconView(View rowView) { return MainActivity.this.findRowIconView(rowView); }
             @Override public boolean isFavorite(AppEntry app) { return app != null && prefsStore.isFavorite(app.idKey); }
-            @Override public boolean isInlineNotifEnabled() { return prefsStore.isInlineNotif(); }
+            @Override public int getNotifDisplayMode() { return prefsStore.getNotifDisplayMode(); }
             @Override public boolean isVirtualSettingsApp(AppEntry app) { return app == virtualSettingsApp; }
             @Override public List<ShortcutInfo> queryPopupShortcuts(AppEntry app) { return MainActivity.this.queryPopupShortcuts(app); }
             @Override public Drawable loadShortcutIcon(ShortcutInfo sc) {
@@ -3040,7 +3040,12 @@ public class MainActivity extends Activity {
 
     private List<AppEntry> computeSurfacedUnreadApps(Set<String> hiddenSet, Map<String, AppEntry> byKey,
                                                      Set<String> homeKeys, Set<String> homePkgs) {
-        if (!prefs.getBoolean(K_SURFACE_UNREAD_HOME, true)) return Collections.emptyList();
+        int notifMode = prefsStore != null
+                ? prefsStore.getNotifDisplayMode() : NotificationDisplayPolicy.MODE_BADGE_ONLY;
+        if (!NotificationDisplayPolicy.shouldSurfaceUnreadApp(
+                notifMode, prefs.getBoolean(K_SURFACE_UNREAD_HOME, true))) {
+            return Collections.emptyList();
+        }
         List<String> notifPkgs = NotificationHubService.getNotifiedPackagesOrderedByTime();
         if (notifPkgs.isEmpty()) return Collections.emptyList();
         List<AppEntry> out = new ArrayList<>();
@@ -3391,16 +3396,18 @@ public class MainActivity extends Activity {
         final TextView subNotifView;
         final View popupIndicator;
         final View unreadBadge;
+        final TextView unreadCountPill;
         AppEntry boundApp;
         int favCardState = -1; // -1 none, 0 normal, 1 notif
         AppRowHolder(LinearLayout cardRow, ImageView iconView, TextView titleView,
-                     TextView subNotifView, View popupIndicator, View unreadBadge) {
+                     TextView subNotifView, View popupIndicator, View unreadBadge, TextView unreadCountPill) {
             this.cardRow = cardRow;
             this.iconView = iconView;
             this.titleView = titleView;
             this.subNotifView = subNotifView;
             this.popupIndicator = popupIndicator;
             this.unreadBadge = unreadBadge;
+            this.unreadCountPill = unreadCountPill;
         }
     }
 
@@ -3656,7 +3663,8 @@ public class MainActivity extends Activity {
                 h.sub.setTextColor(theme.textSecondary);
                 h.sub.setTypeface(typeface);
                 h.sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.4f));
-                h.dot.setVisibility(anyUnread ? View.VISIBLE : View.GONE);
+                h.dot.setVisibility(NotificationDisplayPolicy.shouldShowUnreadIndicator(
+                        prefsStore.getNotifDisplayMode(), anyUnread) ? View.VISIBLE : View.GONE);
 
                 float mul = getRowSpacingMultiplier();
                 if (prefsStore.isFavCards()) {
@@ -3747,17 +3755,36 @@ public class MainActivity extends Activity {
                 GradientDrawable dotBg = new GradientDrawable();
                 dotBg.setShape(GradientDrawable.OVAL);
                 dotBg.setColor(theme.accent);
+                dotBg.setStroke(Math.max(1, dp(1.6f)), (theme.accent & 0x00FFFFFF) | (theme.isLight ? 0x30000000 : 0x42000000));
                 unreadBadge.setBackground(dotBg);
+
+                TextView unreadCountPill = new TextView(MainActivity.this);
+                unreadCountPill.setTypeface(boldTypeface);
+                unreadCountPill.setFontFeatureSettings("tnum");
+                unreadCountPill.setTextColor(AuroraTheme.isColorBright(theme.accent) ? 0xFF0F172A : 0xFFFFFFFF);
+                unreadCountPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(10.0f));
+                unreadCountPill.setGravity(Gravity.CENTER);
+                unreadCountPill.setIncludeFontPadding(false);
+                unreadCountPill.setMinWidth(dp(17));
+                unreadCountPill.setPadding(dp(5), 0, dp(5), 0);
+                GradientDrawable pillBg = new GradientDrawable();
+                pillBg.setColor(theme.accent);
+                pillBg.setCornerRadius(dp(9));
+                unreadCountPill.setBackground(pillBg);
 
                 cardRow.addView(iconView);
                 cardRow.addView(textCol, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 cardRow.addView(popupIndicator, chevLp);
-                LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+                LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(10), dp(10));
                 dotLp.leftMargin = dp(8);
                 cardRow.addView(unreadBadge, dotLp);
+                LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, dp(17));
+                pillLp.leftMargin = dp(8);
+                cardRow.addView(unreadCountPill, pillLp);
 
-                h = new AppRowHolder(cardRow, iconView, titleView, subNotifView, popupIndicator, unreadBadge);
+                h = new AppRowHolder(cardRow, iconView, titleView, subNotifView, popupIndicator, unreadBadge, unreadCountPill);
                 outerWrap.setTag(h);
 
                 final LinearLayout rowAnchor = outerWrap;
@@ -3821,18 +3848,21 @@ public class MainActivity extends Activity {
 
             String pkg = app.component != null ? app.component.getPackageName() : "";
             boolean useFavCards = isFav && prefsStore.isFavCards();
+            int notifMode = prefsStore.getNotifDisplayMode();
             boolean hasUnread = !pkg.isEmpty() && NotificationHubService.activePackages.contains(pkg);
             boolean hasPopupChildren = isFav && hasAppPopupChildren(app.idKey);
             int screenW = cachedScreenW > 0 ? cachedScreenW : getResources().getDisplayMetrics().widthPixels;
             int reservedW = dp(38 + 24 + (showIcons ? (iconBaseDp * Math.min(textScale, 1.15f) + 14) : 0)
-                    + (useFavCards ? 28 : 12) + (hasUnread ? 15 : 0) + (hasPopupChildren ? 16 : 0));
-            int availTextW = Math.max(dp(210), screenW - reservedW);
+                    + (useFavCards ? 28 : 12) + (hasUnread && notifMode != NotificationDisplayPolicy.MODE_OFF ? 28 : 0)
+                    + (hasPopupChildren ? 16 : 0));
+            int availTextW = Math.max(dp(190), screenW - reservedW);
             h.titleView.setMaxWidth(availTextW);
             h.subNotifView.setMaxWidth(availTextW);
 
             outerWrap.setAlpha(isDimmed ? 0.30f : 1.0f);
 
-            NotificationHubService.NotifItem notif = (!pkg.isEmpty() && prefsStore.isInlineNotif())
+            boolean showPreview = NotificationDisplayPolicy.shouldShowContent(notifMode);
+            NotificationHubService.NotifItem notif = (!pkg.isEmpty() && showPreview)
                     ? NotificationHubService.latestByPkg.get(pkg) : null;
             Integer notifCountObj = !pkg.isEmpty() ? NotificationHubService.countByPkg.get(pkg) : null;
             int notifCount = notifCountObj != null ? notifCountObj : 0;
@@ -3851,13 +3881,25 @@ public class MainActivity extends Activity {
             }
 
             h.popupIndicator.setVisibility(hasPopupChildren ? View.VISIBLE : View.GONE);
-            h.unreadBadge.setVisibility((hasUnread && !hasNotif) ? View.VISIBLE : View.GONE);
+            boolean showIndicator = !hasNotif && NotificationDisplayPolicy.shouldShowUnreadIndicator(notifMode, hasUnread);
+            String badgeTxt = showIndicator ? NotificationDisplayPolicy.formatCountBadge(notifCount) : "";
+            if (showIndicator && !badgeTxt.isEmpty()) {
+                h.unreadBadge.setVisibility(View.GONE);
+                h.unreadCountPill.setText(badgeTxt);
+                h.unreadCountPill.setVisibility(View.VISIBLE);
+            } else if (showIndicator) {
+                h.unreadBadge.setVisibility(View.VISIBLE);
+                h.unreadCountPill.setVisibility(View.GONE);
+            } else {
+                h.unreadBadge.setVisibility(View.GONE);
+                h.unreadCountPill.setVisibility(View.GONE);
+            }
 
             float mul = getRowSpacingMultiplier();
             if (useFavCards) {
-                int desiredCardState = hasNotif ? 1 : 0;
+                int desiredCardState = (hasNotif || showIndicator) ? 1 : 0;
                 if (h.favCardState != desiredCardState) {
-                    h.cardRow.setBackground(cloneFavCardBackground(hasNotif));
+                    h.cardRow.setBackground(cloneFavCardBackground(desiredCardState == 1));
                     h.favCardState = desiredCardState;
                 }
                 int vPad = dp(6.5f * mul);
@@ -4431,6 +4473,17 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void showNotifModePickerDialog() {
+        int cur = prefsStore != null
+                ? prefsStore.getNotifDisplayMode() : NotificationDisplayPolicy.MODE_BADGE_ONLY;
+        showSingleChoiceDialog("通知显示方式", NotificationDisplayPolicy.MODE_NAMES, cur, idx -> {
+            if (prefsStore != null) prefsStore.setNotifDisplayMode(idx);
+            rebuildStreamRows();
+            Toast.makeText(MainActivity.this,
+                    "已设为：" + NotificationDisplayPolicy.MODE_SHORT_NAMES[idx], Toast.LENGTH_SHORT).show();
+        });
+    }
+
     private void openControlCenterSheet() {
         if (currentSheetDialog != null && currentSheetDialog.isShowing()) {
             currentSheetDialog.dismiss();
@@ -4608,9 +4661,13 @@ public class MainActivity extends Activity {
             @Override public void onDoubleTapLockChanged(boolean on) {
                 prefs.edit().putBoolean(K_DOUBLE_TAP_LOCK, on).apply();
             }
-            @Override public void onInlineNotifChanged(boolean on) {
-                prefsStore.setInlineNotif(on);
-                if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
+            @Override public String getCurrentNotifModeName() {
+                int mode = prefsStore != null
+                        ? prefsStore.getNotifDisplayMode() : NotificationDisplayPolicy.MODE_BADGE_ONLY;
+                return NotificationDisplayPolicy.MODE_SHORT_NAMES[NotificationDisplayPolicy.clampMode(mode)];
+            }
+            @Override public void showNotifModePicker() {
+                showNotifModePickerDialog();
             }
             @Override public void onKeepAliveChanged(boolean on) {
                 prefs.edit().putBoolean(K_KEEP_ALIVE, on).apply();

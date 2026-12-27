@@ -34,6 +34,7 @@ final class LauncherPrefsStore {
     static final String K_SHOW_ICONS = "show_icons";
     static final String K_FAV_CARDS = "fav_cards_v2";
     static final String K_INLINE_NOTIF = "inline_notif";
+    static final String K_NOTIF_DISPLAY_MODE = NotificationDisplayPolicy.K_NOTIF_DISPLAY_MODE;
     static final String K_ROW_DENSITY = "row_density";
     static final String K_ICON_SHAPE = "icon_shape";
     static final String K_ICON_PACK = "icon_pack_pkg_v1";
@@ -55,6 +56,7 @@ final class LauncherPrefsStore {
     private volatile boolean showIcons;
     private volatile boolean favCards;
     private volatile boolean inlineNotif;
+    private volatile int notifDisplayMode;
     private volatile int rowDensity;
     private volatile int iconShape;
     private volatile String iconPackPkg;
@@ -71,7 +73,13 @@ final class LauncherPrefsStore {
     void refreshScalars() {
         try { showIcons = prefs.getBoolean(K_SHOW_ICONS, true); } catch (Throwable ignored) { showIcons = true; }
         try { favCards = prefs.getBoolean(K_FAV_CARDS, false); } catch (Throwable ignored) { favCards = false; }
-        try { inlineNotif = prefs.getBoolean(K_INLINE_NOTIF, true); } catch (Throwable ignored) { inlineNotif = true; }
+        try {
+            notifDisplayMode = NotificationDisplayPolicy.clampMode(
+                    prefs.getInt(K_NOTIF_DISPLAY_MODE, NotificationDisplayPolicy.MODE_BADGE_ONLY));
+        } catch (Throwable ignored) {
+            notifDisplayMode = NotificationDisplayPolicy.MODE_BADGE_ONLY;
+        }
+        inlineNotif = NotificationDisplayPolicy.shouldShowContent(notifDisplayMode);
         try { rowDensity = prefs.getInt(K_ROW_DENSITY, 1); } catch (Throwable ignored) { rowDensity = 1; }
         try { iconShape = prefs.getInt(K_ICON_SHAPE, 0); } catch (Throwable ignored) { iconShape = 0; }
         try {
@@ -107,10 +115,21 @@ final class LauncherPrefsStore {
         prefs.edit().putBoolean(K_FAV_CARDS, on).apply();
     }
 
+    int getNotifDisplayMode() { return notifDisplayMode; }
+    void setNotifDisplayMode(int mode) {
+        int clamped = NotificationDisplayPolicy.clampMode(mode);
+        notifDisplayMode = clamped;
+        boolean preview = NotificationDisplayPolicy.shouldShowContent(clamped);
+        inlineNotif = preview;
+        prefs.edit()
+                .putInt(K_NOTIF_DISPLAY_MODE, clamped)
+                .putBoolean(K_INLINE_NOTIF, preview)
+                .apply();
+    }
+
     boolean isInlineNotif() { return inlineNotif; }
     void setInlineNotif(boolean on) {
-        inlineNotif = on;
-        prefs.edit().putBoolean(K_INLINE_NOTIF, on).apply();
+        setNotifDisplayMode(on ? NotificationDisplayPolicy.MODE_PREVIEW : NotificationDisplayPolicy.MODE_BADGE_ONLY);
     }
 
     int getRowDensity() { return rowDensity; }
@@ -374,7 +393,7 @@ final class LauncherPrefsStore {
     static String encodeBackupJson(Map<String, ?> allPrefs) throws Exception {
         JSONObject root = new JSONObject();
         root.put("launcher", "NiagaraLocal");
-        root.put("version", 321);
+        root.put("version", 322);
         JSONObject pObj = new JSONObject();
         if (allPrefs != null) {
             for (Map.Entry<String, ?> entry : allPrefs.entrySet()) {

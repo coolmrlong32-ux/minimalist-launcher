@@ -52,6 +52,7 @@ final class VectorGlyphView extends View {
     static final int IC_CLIPBOARD = 36;
     static final int IC_CALC = 37;
     static final int IC_GLOBE = 38;
+    static final int IC_MUSIC = 39;
 
     private int type;
     private final float dp;
@@ -335,6 +336,13 @@ final class VectorGlyphView extends View {
                 r.set(cx - u * 0.44f, cy - u * 0.92f, cx + u * 0.44f, cy + u * 0.92f);
                 c.drawOval(r, p);
                 c.drawLine(cx - u * 0.90f, cy, cx + u * 0.90f, cy, p);
+                break;
+            case IC_MUSIC:
+                c.drawLine(cx - u * 0.25f, cy + u * 0.50f, cx - u * 0.25f, cy - u * 0.72f, p);
+                c.drawLine(cx + u * 0.65f, cy + u * 0.30f, cx + u * 0.65f, cy - u * 0.90f, p);
+                c.drawLine(cx - u * 0.25f, cy - u * 0.72f, cx + u * 0.65f, cy - u * 0.90f, p);
+                c.drawCircle(cx - u * 0.50f, cy + u * 0.56f, u * 0.28f, p);
+                c.drawCircle(cx + u * 0.40f, cy + u * 0.36f, u * 0.28f, p);
                 break;
             case IC_CLOSE:
             default:

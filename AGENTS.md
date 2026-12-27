@@ -1,8 +1,8 @@
-# 极简桌面 (Minimalist Launcher · v3.2.1) — AI Agent 开发与构建规范
+# 极简桌面 (Minimalist Launcher · v3.2.2) — AI Agent 开发与构建规范
 
 ## 1. 项目概览
 - **仓库名称**: `极简桌面`
-- **当前版本**: `v3.2.1` (`versionCode: 321`，在 `v3.2.0` 基础上加固启动兼容性、左边缘零遮挡与四级应用启动兜底链，完整保留全部历史 Release)
+- **当前版本**: `v3.2.2` (`versionCode: 322`，在 `v3.2.1` 基础上折叠低频后台与设置项、默认启用隐私极简「仅提示新通知」模式并重构桌面毛玻璃媒体微卡与居中视觉对齐，完整保留全部历史 Release)
 - **技术栈**: 纯原生 Android Java (JDK 17 编译目标 `--release 8`，`minSdkVersion 26`，`targetSdkVersion 34`)，**无 Gradle 依赖**，直接通过 Android Build Tools (`aapt` + `javac` + `d8` + `zipalign` + `apksigner`) 毫秒级打包。
 - **核心设计哲学**: 极简零冗余、单手拇指人体工学、120Hz 原生丝滑交互、零底部冗余横杠与零横滑浮层干扰（100% 专注系统原生后台与一键系统多任务操作）、首页媒体控制条零空窗稳定直达与多级播控兜底、顺应潮汐引擎「记忆后台」的后台零唤醒架构。
 
@@ -10,7 +10,7 @@
 - `AndroidManifest.xml` — 应用清单、权限声明（含可选 `PACKAGE_USAGE_STATS` 与 ColorOS 包可见性 `<queries>`）与四大组件注册。
 - `build.ps1` / `build.sh` — Windows PowerShell 与 Linux/GitHub Actions 跨平台自动编译脚本（自动生成双包名版本：`com.niagara.local` 与 `com.niagara.loca2`）。
 - `res/` — 矢量图标 (`drawable/ic_launcher.xml`)、应用名称与文案 (`values/strings.xml`)、主题样式 (`values/styles.xml`)、零事件唤醒无障碍配置 (`xml/accessibility.xml`)。
-- `tests/` — 8 套纯 JVM 单元测试 (`ColorOsBackgroundPolicyTest` / `RecentAppsTrackerTest` / `PinyinEngineTest` / `QuickCalcEngineTest` / `LunarStatusEngineTest` / `WeatherSyncEngineTest` / `AppSearchEngineTest` / `AuroraThemeTest` / `RunAllTests`)。
+- `tests/` — 9 套纯 JVM 单元测试 (`ColorOsBackgroundPolicyTest` / `NotificationDisplayPolicyTest` / `RecentAppsTrackerTest` / `PinyinEngineTest` / `QuickCalcEngineTest` / `LunarStatusEngineTest` / `WeatherSyncEngineTest` / `AppSearchEngineTest` / `AuroraThemeTest` / `RunAllTests`)。
 - `src/com/niagara/local/` — 全部核心 Java 源码：
   - `MainActivity.java`: 主桌面容器、120Hz 高刷窗口模式锁定、两阶段异步冷启动、一体流列表适配器 (`StreamAdapter`，含 `ViewHolder` / 克隆卡片背景 / 缓存优先文件夹图标)、零空窗媒体会话双通道绑定与 BAL 直达、底部系统导航安全区放行与纯系统多任务后台调用。
   - `LauncherPrefsStore.java`: 线程安全的高频配置与 JSON 内存缓存中心、单次批量启动记录 (`recordAppLaunchBatched`) 与纯逻辑备份编解码。

@@ -324,6 +324,19 @@ final class AuroraTheme {
         return g;
     }
 
+    GradientDrawable mediaCardSurface(float density) {
+        GradientDrawable g = new GradientDrawable();
+        if (isLight) {
+            g.setColor(0x6EFFFFFF);
+            g.setStroke(Math.max(1, Math.round(density * 0.85f)), 0x99FFFFFF);
+        } else {
+            g.setColor(0x22FFFFFF);
+            g.setStroke(Math.max(1, Math.round(density * 0.85f)), 0x2EFFFFFF);
+        }
+        g.setCornerRadius(18f * density);
+        return g;
+    }
+
     GradientDrawable accentGlowPill(float density, float radiusDp) {
         int c1 = (accent & 0x00FFFFFF) | (isLight ? 0x22000000 : 0x3A000000);
         int c2 = (accentBubble & 0x00FFFFFF) | (isLight ? 0x14000000 : 0x24000000);

@@ -95,7 +95,8 @@ final class SettingsSheetController {
         void showCoinActionPicker();
         void onPullLaunchChanged(boolean on);
         void onDoubleTapLockChanged(boolean on);
-        void onInlineNotifChanged(boolean on);
+        String getCurrentNotifModeName();
+        void showNotifModePicker();
         void onKeepAliveChanged(boolean on);
         void onBiometricHideChanged(boolean on);
         void openStickyNoteEditor();
@@ -156,7 +157,7 @@ final class SettingsSheetController {
 
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        String verName = "3.2.1";
+        String verName = "3.2.2";
         try {
             String vn = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             if (vn != null && !vn.isEmpty()) verName = vn;
@@ -246,22 +247,33 @@ final class SettingsSheetController {
                 GestureLockService::isRunning, "去开启", host::openAccessibilitySettings));
         addDivider(ctx, theme, dp, gHealth);
         statusRefreshers.add(addNotifHealthRow(ctx, dlg, tf, host, theme, dp, gHealth, statusRefreshers));
-        addDivider(ctx, theme, dp, gHealth);
-        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_LAYERS,
-                "使用情况访问权限（推荐增强）", "仅前台增量同步近期应用记录，提升搜索与常用排序精准度",
+
+        boolean keepAliveOn = prefs.getBoolean(ColorOsBackgroundPolicy.K_KEEP_ALIVE, false);
+        boolean bgRestricted = ColorOsBackgroundPolicy.isBackgroundRestricted(ctx);
+        LinearLayout advancedHealthBox = new LinearLayout(ctx);
+        advancedHealthBox.setOrientation(LinearLayout.VERTICAL);
+
+        addDivider(ctx, theme, dp, advancedHealthBox);
+        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, advancedHealthBox, VectorGlyphView.IC_LAYERS,
+                "使用情况访问权限（可选增强）", "仅前台增量同步近期应用记录，提升搜索与常用排序精准度",
                 () -> RecentAppsTracker.hasUsageAccessPermission(ctx), "去开启", host::openUsageAccessSettings));
-        addDivider(ctx, theme, dp, gHealth);
-        addSwitchRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_SHIELD,
+        addDivider(ctx, theme, dp, advancedHealthBox);
+        addSwitchRow(ctx, tf, host, theme, dp, advancedHealthBox, VectorGlyphView.IC_SHIELD,
                 "强力前台守护（可选）", "默认采用 ColorOS 17 智能记忆模式；仅低内存频繁重载时开启",
-                prefs.getBoolean(ColorOsBackgroundPolicy.K_KEEP_ALIVE, false), on -> {
+                keepAliveOn, on -> {
                     host.onKeepAliveChanged(on);
                     for (Runnable r : statusRefreshers) r.run();
                 });
-        addDivider(ctx, theme, dp, gHealth);
+        addDivider(ctx, theme, dp, advancedHealthBox);
         String oemTitle = ColorOsBackgroundPolicy.isOplusDevice() ? "ColorOS 后台与自启动设置" : "系统耗电与自启动详情";
-        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_SHIELD,
+        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, advancedHealthBox, VectorGlyphView.IC_SHIELD,
                 oemTitle, "建议允许后台活动与自启动；若无障碍灰显请在详情右上角「允许受限设置」",
                 () -> !ColorOsBackgroundPolicy.isBackgroundRestricted(ctx), "已受限", host::openColorOsBackgroundSettings));
+
+        boolean autoExpandAdvanced = bgRestricted || keepAliveOn;
+        advancedHealthBox.setVisibility(autoExpandAdvanced ? View.VISIBLE : View.GONE);
+        addExpandToggleRow(ctx, tf, host, theme, dp, gHealth, "高级后台选项", advancedHealthBox, autoExpandAdvanced);
+        gHealth.addView(advancedHealthBox);
         gHealthWrap.addView(gHealth, ghLp);
 
         int initialOk = countHealthyItems(ctx);
@@ -426,8 +438,8 @@ final class SettingsSheetController {
         gAppearance.addView(moreAppearanceBox);
         content.addView(gAppearance);
 
-        // ==================== 分组 2：首页与常用 ====================
-        addGroupTitle(ctx, tf, host, theme, dp, content, "首页与常用");
+        // ==================== 分组 2：首页、通知与常用 ====================
+        addGroupTitle(ctx, tf, host, theme, dp, content, "首页、通知与常用");
         LinearLayout gHome = makeGroupCard(ctx, theme, dp);
 
         addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_STAR, "勾选第一页常用应用", "选择固定在首页的高频应用",
@@ -440,6 +452,13 @@ final class SettingsSheetController {
         addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_SORT, "调整常用应用顺序", "自定义首页应用上下排列", "", () -> {
             dlg.dismiss();
             host.showReorderFavorites();
+        });
+
+        addDivider(ctx, theme, dp, gHome);
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_BELL, "通知显示方式", "默认仅提示有新通知，点击进入应用查看内容",
+                host.getCurrentNotifModeName(), () -> {
+            dlg.dismiss();
+            host.showNotifModePicker();
         });
 
         addDivider(ctx, theme, dp, gHome);
@@ -480,7 +499,7 @@ final class SettingsSheetController {
                 prefs.getBoolean("one_hand_gravity_v1", true), host::onOneHandGravityChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_SPARK, "顶部一览媒体控制条", "播放音乐时自动浮现极简专辑封面与快捷播控",
+        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_SPARK, "顶部一览媒体控制条", "播放媒体时自动浮现极简毛玻璃播控卡片",
                 prefs.getBoolean("show_media", true), host::onShowMediaChanged);
 
         addDivider(ctx, theme, dp, moreHomeBox);
@@ -499,21 +518,6 @@ final class SettingsSheetController {
                 prefs.getBoolean("pull_down_search_v1", true), host::onPullDownSearchChanged);
 
         addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SPARK, "字母导轨静默圆点模式", "静止显示极简圆点，触碰展开流体字母",
-                prefs.getBoolean("wave_idle_dots_v1", true), host::onWaveIdleDotsChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SPARK, "自适应字母导轨", "仅显示实际存在应用的首字母，关闭则显示完整 A-Z",
-                prefs.getBoolean("wave_adaptive_alpha_v1", true), host::onWaveAdaptiveAlphaChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SEARCH, "默认网页搜索引擎", "极速搜索输入关键词后一键跳转网页搜索",
-                host.getCurrentSearchEngineName(), () -> {
-            dlg.dismiss();
-            host.showSearchEnginePicker();
-        });
-
-        addDivider(ctx, theme, dp, gGesture);
         addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮轻点动作", "切换极速搜索、系统多任务后台、语音或隐藏",
                 host.getCurrentCoinActionName(), () -> {
             dlg.dismiss();
@@ -521,21 +525,38 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮多任务按钮靠左", "适配左手单手握持习惯（默认在右下角）",
-                prefs.getBoolean("coin_left_v1", false), host::onCoinLeftChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_SPARK, "波浪导轨内拉直达", "在字母导轨停留后向内拉动直接打开首位应用",
-                prefs.getBoolean("pull_launch", true), host::onPullLaunchChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
         addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_LOCK, "双击空白处熄屏锁屏", "点应用图标 0 延迟秒开，仅空白区响应双击锁屏",
                 prefs.getBoolean("double_tap_lock", true), host::onDoubleTapLockChanged);
 
-        addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_BELL, "首页内嵌未读通知", "在对应常用应用名称下方显示最新消息摘要",
-                prefs.getBoolean("inline_notif", true), host::onInlineNotifChanged);
+        LinearLayout moreGestureBox = new LinearLayout(ctx);
+        moreGestureBox.setOrientation(LinearLayout.VERTICAL);
+        moreGestureBox.setVisibility(View.GONE);
 
+        addDivider(ctx, theme, dp, moreGestureBox);
+        addSwitchRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_SPARK, "字母导轨静默圆点模式", "静止显示极简圆点，触碰展开流体字母",
+                prefs.getBoolean("wave_idle_dots_v1", true), host::onWaveIdleDotsChanged);
+
+        addDivider(ctx, theme, dp, moreGestureBox);
+        addSwitchRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_SPARK, "自适应字母导轨", "仅显示实际存在应用的首字母，关闭则显示完整 A-Z",
+                prefs.getBoolean("wave_adaptive_alpha_v1", true), host::onWaveAdaptiveAlphaChanged);
+
+        addDivider(ctx, theme, dp, moreGestureBox);
+        addActionRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_SEARCH, "默认网页搜索引擎", "极速搜索输入关键词后一键跳转网页搜索",
+                host.getCurrentSearchEngineName(), () -> {
+            dlg.dismiss();
+            host.showSearchEnginePicker();
+        });
+
+        addDivider(ctx, theme, dp, moreGestureBox);
+        addSwitchRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_GESTURE, "悬浮多任务按钮靠左", "适配左手单手握持习惯（默认在右下角）",
+                prefs.getBoolean("coin_left_v1", false), host::onCoinLeftChanged);
+
+        addDivider(ctx, theme, dp, moreGestureBox);
+        addSwitchRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_SPARK, "波浪导轨内拉直达", "在字母导轨停留后向内拉动直接打开首位应用",
+                prefs.getBoolean("pull_launch", true), host::onPullLaunchChanged);
+
+        addExpandToggleRow(ctx, tf, host, theme, dp, gGesture, "更多交互微调", moreGestureBox);
+        gGesture.addView(moreGestureBox);
         content.addView(gGesture);
 
         // ==================== 分组 4：工具、隐私与数据 ====================
@@ -560,22 +581,28 @@ final class SettingsSheetController {
             host.openHiddenApps();
         });
 
-        addDivider(ctx, theme, dp, gTools);
-        addSwitchRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_SHIELD, "隐藏应用生物识别锁", "查看隐藏应用前需验证指纹/面容或锁屏密码",
+        LinearLayout moreToolsBox = new LinearLayout(ctx);
+        moreToolsBox.setOrientation(LinearLayout.VERTICAL);
+        moreToolsBox.setVisibility(View.GONE);
+
+        addDivider(ctx, theme, dp, moreToolsBox);
+        addSwitchRow(ctx, tf, host, theme, dp, moreToolsBox, VectorGlyphView.IC_SHIELD, "隐藏应用生物识别锁", "查看隐藏应用前需验证指纹/面容或锁屏密码",
                 prefs.getBoolean("biometric_hide", false), host::onBiometricHideChanged);
 
-        addDivider(ctx, theme, dp, gTools);
-        addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_BACKUP, "导出本地配置备份", "将常用、文件夹与外观偏好导出为 JSON", "", () -> {
+        addDivider(ctx, theme, dp, moreToolsBox);
+        addActionRow(ctx, tf, host, theme, dp, moreToolsBox, VectorGlyphView.IC_BACKUP, "导出本地配置备份", "将常用、文件夹与外观偏好导出为 JSON", "", () -> {
             dlg.dismiss();
             host.exportBackup();
         });
 
-        addDivider(ctx, theme, dp, gTools);
-        addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_BACKUP, "导入本地配置备份", "从 JSON 备份文件一键还原桌面布局", "", () -> {
+        addDivider(ctx, theme, dp, moreToolsBox);
+        addActionRow(ctx, tf, host, theme, dp, moreToolsBox, VectorGlyphView.IC_BACKUP, "导入本地配置备份", "从 JSON 备份文件一键还原桌面布局", "", () -> {
             dlg.dismiss();
             host.importBackup();
         });
 
+        addExpandToggleRow(ctx, tf, host, theme, dp, gTools, "隐私锁与备份", moreToolsBox);
+        gTools.addView(moreToolsBox);
         content.addView(gTools);
 
         scroll.addView(content);
@@ -699,11 +726,18 @@ final class SettingsSheetController {
 
     private static void addExpandToggleRow(Context ctx, Typeface tf, Host host, AuroraTheme theme, float dp,
                                            LinearLayout card, String label, final LinearLayout targetBox) {
+        addExpandToggleRow(ctx, tf, host, theme, dp, card, label, targetBox, false);
+    }
+
+    private static void addExpandToggleRow(Context ctx, Typeface tf, Host host, AuroraTheme theme, float dp,
+                                           LinearLayout card, String label, final LinearLayout targetBox,
+                                           boolean initialExpanded) {
         addDivider(ctx, theme, dp, card);
         LinearLayout row = makeBaseRow(ctx, dp);
         TextView titleTv = makeText(ctx, tf, host.sp(13.2f), theme.accent, true, label);
         row.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final TextView stateTv = makeText(ctx, tf, host.sp(12.2f), theme.textSecondary, false, "展开 ›");
+        final TextView stateTv = makeText(ctx, tf, host.sp(12.2f), theme.textSecondary, false,
+                initialExpanded ? "收起 ▴" : "展开 ›");
         row.addView(stateTv);
         row.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
