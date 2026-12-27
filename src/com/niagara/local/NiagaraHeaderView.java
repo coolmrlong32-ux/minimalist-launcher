@@ -78,10 +78,12 @@ final class NiagaraHeaderView extends LinearLayout {
     private final TextView noteText;
 
     private final LinearLayout mediaBar;
+    private final VectorGlyphView mediaArtPlaceholder;
     private final ImageView mediaArtView;
     private final TextView mediaTitleView;
     private final TextView mediaSubtitleView;
     private final VectorGlyphView mediaPlayGlyph;
+    private final FrameLayout mediaProgressTrack;
     private final View mediaProgressFill;
 
     private final LinearLayout homeWidgetsBox;
@@ -188,10 +190,11 @@ final class NiagaraHeaderView extends LinearLayout {
         ntLp.topMargin = dp(2);
         contentBox.addView(noteRow, ntLp);
 
-        // 6. 原生极简无边框媒体微条（圆角小封面 + 矢量播放控制 + 2dp 细进度线）
+        // 6. 极简毛玻璃媒体微卡（固定 42dp 封面/音符占位 + 层级化播控 + 按需 2.5dp 圆角进度线）
         mediaBar = new LinearLayout(ctx);
         mediaBar.setOrientation(VERTICAL);
-        mediaBar.setPadding(dp(2), dp(8), dp(2), dp(4));
+        mediaBar.setBackground(theme.mediaCardSurface(dp));
+        mediaBar.setPadding(dp(11), dp(10), dp(9), dp(10));
         mediaBar.setVisibility(View.GONE);
 
         LinearLayout mediaTop = new LinearLayout(ctx);
@@ -203,6 +206,15 @@ final class NiagaraHeaderView extends LinearLayout {
         mediaLaunchArea.setGravity(Gravity.CENTER_VERTICAL);
         mediaLaunchArea.setClickable(true);
 
+        FrameLayout mediaArtBox = new FrameLayout(ctx);
+        GradientDrawable artPlaceholderBg = new GradientDrawable();
+        artPlaceholderBg.setColor((theme.accent & 0x00FFFFFF) | (theme.isLight ? 0x1A000000 : 0x2B000000));
+        artPlaceholderBg.setCornerRadius(dp(11));
+        mediaArtBox.setBackground(artPlaceholderBg);
+
+        mediaArtPlaceholder = new VectorGlyphView(ctx, VectorGlyphView.IC_MUSIC, theme.accent, dp);
+        mediaArtBox.addView(mediaArtPlaceholder, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
+
         mediaArtView = new ImageView(ctx);
         mediaArtView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         mediaArtView.setVisibility(View.GONE);
@@ -210,20 +222,29 @@ final class NiagaraHeaderView extends LinearLayout {
         mediaArtView.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(8));
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(11));
             }
         });
-        LayoutParams artLp = new LayoutParams(dp(36), dp(36));
+        mediaArtBox.addView(mediaArtView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LayoutParams artLp = new LayoutParams(dp(42), dp(42));
         artLp.rightMargin = dp(10);
-        mediaLaunchArea.addView(mediaArtView, artLp);
+        mediaLaunchArea.addView(mediaArtBox, artLp);
 
         LinearLayout mediaMeta = new LinearLayout(ctx);
         mediaMeta.setOrientation(VERTICAL);
         mediaTitleView = makeSubText(ctx, 13.8f, theme.textPrimary, true);
-        mediaSubtitleView = makeSubText(ctx, 11.6f, theme.textSecondary, false);
+        mediaTitleView.setIncludeFontPadding(false);
+        mediaSubtitleView = makeSubText(ctx, 11.4f, theme.textSecondary, false);
+        mediaSubtitleView.setIncludeFontPadding(false);
+        LayoutParams subLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(3);
         mediaMeta.addView(mediaTitleView);
-        mediaMeta.addView(mediaSubtitleView);
-        mediaLaunchArea.addView(mediaMeta, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mediaMeta.addView(mediaSubtitleView, subLp);
+        LayoutParams metaLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.rightMargin = dp(6);
+        mediaLaunchArea.addView(mediaMeta, metaLp);
         if (cb != null) {
             mediaLaunchArea.setOnClickListener(v -> {
                 v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
@@ -233,40 +254,48 @@ final class NiagaraHeaderView extends LinearLayout {
         }
         mediaTop.addView(mediaLaunchArea, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        int ctrlColor = theme.isLight ? 0xD9141824 : 0xEDF8FAFC;
-        mediaTop.addView(makeMediaBtn(ctx, VectorGlyphView.IC_PREV, ctrlColor, () -> {
+        int ctrlColor = theme.isLight ? 0xB8141824 : 0xCCF8FAFC;
+        mediaTop.addView(makeMediaBtn(ctx, VectorGlyphView.IC_PREV, ctrlColor, 34, 15, false, () -> {
             if (cb != null) cb.onMediaTransport(0);
         }));
-        FrameLayout playWrap = makeMediaBtn(ctx, VectorGlyphView.IC_PLAY, theme.accent, () -> {
+        FrameLayout playWrap = makeMediaBtn(ctx, VectorGlyphView.IC_PLAY, theme.accent, 38, 16, true, () -> {
             if (cb != null) cb.onMediaTransport(1);
         });
+        LayoutParams playLp = (LayoutParams) playWrap.getLayoutParams();
+        playLp.leftMargin = dp(2);
+        playLp.rightMargin = dp(2);
+        playWrap.setLayoutParams(playLp);
         mediaPlayGlyph = (VectorGlyphView) playWrap.getChildAt(0);
         mediaTop.addView(playWrap);
-        mediaTop.addView(makeMediaBtn(ctx, VectorGlyphView.IC_NEXT, ctrlColor, () -> {
+        mediaTop.addView(makeMediaBtn(ctx, VectorGlyphView.IC_NEXT, ctrlColor, 34, 15, false, () -> {
             if (cb != null) cb.onMediaTransport(2);
         }));
 
         mediaBar.addView(mediaTop, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 2dp 细进度线
-        FrameLayout track = new FrameLayout(ctx);
+        // 2.5dp 细圆角进度线（仅在存在有效时长 durMs > 0 时呈现，避免直播/网页视频留空灰线）
+        int trackH = Math.max(2, dp(2.5f));
+        mediaProgressTrack = new FrameLayout(ctx);
         GradientDrawable trackBg = new GradientDrawable();
-        trackBg.setColor(theme.isLight ? 0x1E141824 : 0x2AFFFFFF);
-        trackBg.setCornerRadius(dp(1f));
-        track.setBackground(trackBg);
+        trackBg.setColor(theme.isLight ? 0x1A141824 : 0x26FFFFFF);
+        trackBg.setCornerRadius(trackH * 0.5f);
+        mediaProgressTrack.setBackground(trackBg);
 
         mediaProgressFill = new View(ctx);
         GradientDrawable fillBg = new GradientDrawable();
         fillBg.setColor(theme.accent);
-        fillBg.setCornerRadius(dp(1f));
+        fillBg.setCornerRadius(trackH * 0.5f);
         mediaProgressFill.setBackground(fillBg);
         mediaProgressFill.setPivotX(0f);
-        track.addView(mediaProgressFill, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
+        mediaProgressTrack.addView(mediaProgressFill, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, trackH));
+        mediaProgressTrack.setVisibility(View.GONE);
 
-        LayoutParams trLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2));
-        trLp.topMargin = dp(7);
-        mediaBar.addView(track, trLp);
+        LayoutParams trLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, trackH);
+        trLp.topMargin = dp(9);
+        trLp.leftMargin = dp(1);
+        trLp.rightMargin = dp(2);
+        mediaBar.addView(mediaProgressTrack, trLp);
 
         if (cb != null) {
             mediaBar.setOnClickListener(v -> {
@@ -276,7 +305,7 @@ final class NiagaraHeaderView extends LinearLayout {
             mediaBar.setOnLongClickListener(v -> { cb.onLongPress(); return true; });
         }
         LayoutParams mbLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mbLp.topMargin = dp(4);
+        mbLp.topMargin = dp(12);
         contentBox.addView(mediaBar, mbLp);
 
         // 7. 原生桌面微件宿主容器
@@ -304,16 +333,24 @@ final class NiagaraHeaderView extends LinearLayout {
         }
     }
 
-    private FrameLayout makeMediaBtn(Context ctx, int glyphType, int color, final Runnable onClick) {
+    private FrameLayout makeMediaBtn(Context ctx, int glyphType, int color,
+                                     int sizeDp, int glyphDp, boolean accentPill, final Runnable onClick) {
         FrameLayout wrap = new FrameLayout(ctx);
+        if (accentPill) {
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setShape(GradientDrawable.OVAL);
+            pillBg.setColor((theme.accent & 0x00FFFFFF) | (theme.isLight ? 0x20000000 : 0x30000000));
+            pillBg.setStroke(Math.max(1, dp(0.75f)), (theme.accent & 0x00FFFFFF) | (theme.isLight ? 0x3A000000 : 0x48000000));
+            wrap.setBackground(pillBg);
+        }
         VectorGlyphView gv = new VectorGlyphView(ctx, glyphType, color, dp);
-        wrap.addView(gv, new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
-        wrap.setLayoutParams(new LayoutParams(dp(40), dp(40)));
+        wrap.addView(gv, new FrameLayout.LayoutParams(dp(glyphDp), dp(glyphDp), Gravity.CENTER));
+        wrap.setLayoutParams(new LayoutParams(dp(sizeDp), dp(sizeDp)));
         wrap.setClickable(true);
         wrap.setOnTouchListener((v, ev) -> {
             int a = ev.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) {
-                v.animate().scaleX(0.86f).scaleY(0.86f).alpha(0.65f).setDuration(70).withLayer().start();
+                v.animate().scaleX(0.88f).scaleY(0.88f).alpha(0.68f).setDuration(70).withLayer().start();
             } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                 v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(120).withLayer().start();
             }
@@ -345,8 +382,17 @@ final class NiagaraHeaderView extends LinearLayout {
     void applyClockStyle(int style) {
         this.clockStyle = Math.max(CLOCK_CLASSIC, Math.min(CLOCK_CENTERED, style));
         boolean centered = (this.clockStyle == CLOCK_CENTERED);
+        contentBox.setPadding(centered ? dp(12) : 0, 0, 0, 0);
         contentBox.setGravity(centered ? Gravity.CENTER_HORIZONTAL : Gravity.START);
         heroStatusBar.setCentered(centered);
+
+        LayoutParams mbLp = (LayoutParams) mediaBar.getLayoutParams();
+        if (mbLp != null) {
+            mbLp.leftMargin = 0;
+            mbLp.rightMargin = centered ? 0 : dp(2);
+            mbLp.gravity = centered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
+            mediaBar.setLayoutParams(mbLp);
+        }
 
         LayoutParams cLp = (LayoutParams) mainClockView.getLayoutParams();
         cLp.gravity = centered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
@@ -448,8 +494,11 @@ final class NiagaraHeaderView extends LinearLayout {
         if (art != null) {
             mediaArtView.setImageBitmap(art);
             mediaArtView.setVisibility(View.VISIBLE);
+            mediaArtPlaceholder.setVisibility(View.GONE);
         } else {
+            mediaArtView.setImageDrawable(null);
             mediaArtView.setVisibility(View.GONE);
+            mediaArtPlaceholder.setVisibility(View.VISIBLE);
         }
         mediaTitleView.setText(title);
         mediaSubtitleView.setText(TextUtils.isEmpty(artist) ? "正在播放" : artist);
@@ -457,8 +506,10 @@ final class NiagaraHeaderView extends LinearLayout {
         if (durMs > 0) {
             long clamped = Math.max(0L, Math.min(posMs, durMs));
             mediaProgressFill.setScaleX(clamped / (float) durMs);
+            mediaProgressTrack.setVisibility(View.VISIBLE);
         } else {
             mediaProgressFill.setScaleX(0f);
+            mediaProgressTrack.setVisibility(View.GONE);
         }
         mediaBar.setVisibility(View.VISIBLE);
     }
@@ -466,6 +517,10 @@ final class NiagaraHeaderView extends LinearLayout {
     void clearTransientMediaArt() {
         if (mediaArtView != null) {
             mediaArtView.setImageDrawable(null);
+            mediaArtView.setVisibility(View.GONE);
+        }
+        if (mediaArtPlaceholder != null) {
+            mediaArtPlaceholder.setVisibility(View.VISIBLE);
         }
     }
 

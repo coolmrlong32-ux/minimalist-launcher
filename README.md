@@ -1,6 +1,19 @@
-# 极简桌面 (Minimalist Launcher · v3.2.1)
+# 极简桌面 (Minimalist Launcher · v3.2.2)
 
-一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、纯净系统后台交互、稳定直达的顶部媒体控制条、App Pop-up 关联子应用集合、动态未读通知浮现、自适应流体字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
+一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、纯净系统后台交互、毛玻璃微卡顶部媒体控制条、隐私极简通知到达提醒、App Pop-up 关联子应用集合、动态未读通知浮现、自适应流体字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
+
+## v3.2.2 优化更新（设置中心降噪 · 通知隐私极简默认 · 桌面播放器比例重构）
+- **控制中心与后台体检折叠降噪 ([`SettingsSheetController`](src/com/niagara/local/SettingsSheetController.java))**：
+  - 将「系统权限与后台控制体检」卡片中 3 项非核心/低频进阶项（使用情况访问权限、强力前台守护、ColorOS 后台与自启动设置）折叠至「高级后台选项」，仅在检测到后台受限或手动开启强力守护时自动展开；
+  - 将原错放在「手势与交互」末尾的「首页内嵌未读通知」升级为「通知显示方式」并归位至「首页、通知与常用」；
+  - 将「手势与交互」中的 5 项低频微调折叠为「更多交互微调」，将「工具、隐私与数据」中的生物识别锁与 JSON 备份导入/导出折叠为「隐私锁与备份」，保留全部既有配置与备份兼容。
+- **通知默认不显示内容，仅提示新通知到达 ([`NotificationDisplayPolicy`](src/com/niagara/local/NotificationDisplayPolicy.java) + [`LauncherPrefsStore`](src/com/niagara/local/LauncherPrefsStore.java) + [`MainActivity`](src/com/niagara/local/MainActivity.java) + [`PopupCardController`](src/com/niagara/local/PopupCardController.java))**：
+  - 新增三态 `notif_display_mode_v1` 并默认切换为「仅提示有新通知（隐私极简）」：升级后首页列表、文件夹/关联集合成员行及 App Pop-up 通知区均屏蔽标题、正文与快捷回复；
+  - 首页应用行右侧以带柔光外环的主题色圆点（单条未读）或紧凑数字角标（`2`–`9+`）提示到达；右滑/长按 Pop-up 展示「有 N 条新通知 · 点击进入应用查看详情」并保留「全部清除」；天气微标与媒体双通道不受影响。
+- **桌面顶部媒体播放器比例重构与居中视觉对齐 ([`NiagaraHeaderView`](src/com/niagara/local/NiagaraHeaderView.java) + [`AuroraTheme`](src/com/niagara/local/AuroraTheme.java) + [`VectorGlyphView`](src/com/niagara/local/VectorGlyphView.java))**：
+  - 重构为 `18dp` 圆角半透毛玻璃微卡，固定 `42dp` 圆角封面位并在无封面时展示线性 `IC_MUSIC` 音符占位，彻底消除无封面文字左飘与布局跳变；
+  - 播控按钮调整为层级化 `34-38-34dp` 布局（播放/暂停配柔和圆形强调色底衬），`2.5dp` 圆角进度条仅在 `durMs > 0` 时显示；
+  - 修复「极简居中」时钟排版下因列表左右内边距不对称（`22dp/34dp`）导致的 `6dp` 偏左偏移，使时钟、日期、天气与媒体微卡精准居于灵动岛正下方。
 
 ## v3.2.1 紧急修复（启动兼容加固 · 左边缘零遮挡 · 四级应用启动兜底链）
 - **桌面冷启动兼容彻底加固 ([`MainActivity`](src/com/niagara/local/MainActivity.java) + [`NiagaraWaveView`](src/com/niagara/local/NiagaraWaveView.java) + [`PopupCardController`](src/com/niagara/local/PopupCardController.java) + [`LauncherPrefsStore`](src/com/niagara/local/LauncherPrefsStore.java))**：

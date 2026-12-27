@@ -55,7 +55,7 @@ final class PopupCardController {
         Drawable getAppIcon(MainActivity.AppEntry app);
         View findRowIconView(View rowView);
         boolean isFavorite(MainActivity.AppEntry app);
-        boolean isInlineNotifEnabled();
+        int getNotifDisplayMode();
         boolean isVirtualSettingsApp(MainActivity.AppEntry app);
         List<ShortcutInfo> queryPopupShortcuts(MainActivity.AppEntry app);
         Drawable loadShortcutIcon(ShortcutInfo sc);
@@ -239,24 +239,70 @@ final class PopupCardController {
         // 1.5 可折叠线性矢量编辑工具条
         content.addView(toolsPanel);
 
-        // 2. 未读通知区（至多 3 条）
+        // 2. 未读通知区（隐私极简默认模式仅提示到达与条数，绝不暴露标题/正文/快捷回复）
+        final int notifMode = host.getNotifDisplayMode();
         final List<NotificationHubService.NotifItem> notifs = NotificationHubService.getAllByPackage(pkg);
-        if (!notifs.isEmpty()) {
-            LinearLayout nHdr = buildSectionHeader(VectorGlyphView.IC_BELL, "未读通知 " + notifs.size(),
-                    "全部清除", () -> {
-                        int cleared = NotificationHubService.cancelAllForPackage(pkg);
-                        Toast.makeText(act, cleared > 0 ? "已清除全部通知" : "没有可清除的通知", Toast.LENGTH_SHORT).show();
-                        dismiss(true);
-                    });
-            content.addView(nHdr);
+        final boolean hasNotifSection = !notifs.isEmpty() && notifMode != NotificationDisplayPolicy.MODE_OFF;
+        if (hasNotifSection) {
+            if (NotificationDisplayPolicy.shouldShowContent(notifMode)) {
+                LinearLayout nHdr = buildSectionHeader(VectorGlyphView.IC_BELL, "未读通知 " + notifs.size(),
+                        "全部清除", () -> {
+                            int cleared = NotificationHubService.cancelAllForPackage(pkg);
+                            Toast.makeText(act, cleared > 0 ? "已清除全部通知" : "没有可清除的通知", Toast.LENGTH_SHORT).show();
+                            dismiss(true);
+                        });
+                content.addView(nHdr);
 
-            int shown = 0;
-            for (NotificationHubService.NotifItem n : notifs) {
-                if (shown++ >= 3) break;
-                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                int shown = 0;
+                for (NotificationHubService.NotifItem n : notifs) {
+                    if (shown++ >= 3) break;
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rlp.topMargin = dp(5);
+                    content.addView(buildPopupNotifRow(n), rlp);
+                }
+            } else {
+                Integer cntObj = NotificationHubService.countByPkg.get(pkg);
+                int notifCount = cntObj != null ? Math.max(cntObj, notifs.size()) : notifs.size();
+                LinearLayout nHdr = buildSectionHeader(VectorGlyphView.IC_BELL,
+                        NotificationDisplayPolicy.formatPrivacyPopupTitle(notifCount),
+                        "全部清除", () -> {
+                            int cleared = NotificationHubService.cancelAllForPackage(pkg);
+                            Toast.makeText(act, cleared > 0 ? "已清除全部通知" : "没有可清除的通知", Toast.LENGTH_SHORT).show();
+                            dismiss(true);
+                        });
+                content.addView(nHdr);
+
+                LinearLayout privacyCard = new LinearLayout(act);
+                privacyCard.setOrientation(LinearLayout.HORIZONTAL);
+                privacyCard.setGravity(Gravity.CENTER_VERTICAL);
+                privacyCard.setBackground(theme.subtleGhostPill(host.getDp(), 12));
+                privacyCard.setPadding(dp(11), dp(9), dp(11), dp(9));
+                View pDot = new View(act);
+                GradientDrawable pDotBg = new GradientDrawable();
+                pDotBg.setShape(GradientDrawable.OVAL);
+                pDotBg.setColor(theme.accent);
+                pDot.setBackground(pDotBg);
+                LinearLayout.LayoutParams pdlp = new LinearLayout.LayoutParams(dp(7), dp(7));
+                pdlp.rightMargin = dp(9);
+                privacyCard.addView(pDot, pdlp);
+
+                TextView pHint = makeText(NotificationDisplayPolicy.formatPrivacyPopupHint(), 12.2f, theme.textSecondary, false);
+                pHint.setSingleLine(true);
+                pHint.setEllipsize(TextUtils.TruncateAt.END);
+                privacyCard.addView(pHint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView pArrow = makeText("›", 15f, theme.textSecondary, false);
+                pArrow.setAlpha(0.75f);
+                privacyCard.addView(pArrow);
+                privacyCard.setOnClickListener(v -> {
+                    dismiss(true);
+                    host.launchApp(app, anchorView);
+                });
+                LinearLayout.LayoutParams pclp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rlp.topMargin = dp(5);
-                content.addView(buildPopupNotifRow(n), rlp);
+                pclp.topMargin = dp(5);
+                content.addView(privacyCard, pclp);
             }
         }
 
@@ -310,8 +356,8 @@ final class PopupCardController {
             }
         }
 
-        // 5. 空集合轻量引导（仅在无通知、无子应用、无快捷方式且未展开编辑栏时呈现）
-        if (notifs.isEmpty() && popupChildren.isEmpty() && shortcuts.isEmpty() && !showFullTools) {
+        // 5. 空集合轻量引导（仅在无可见通知区、无子应用、无快捷方式且未展开编辑栏时呈现）
+        if (!hasNotifSection && popupChildren.isEmpty() && shortcuts.isEmpty() && !showFullTools) {
             LinearLayout addRow = new LinearLayout(act);
             addRow.setOrientation(LinearLayout.HORIZONTAL);
             addRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -629,7 +675,9 @@ final class PopupCardController {
         col.addView(nameTv);
 
         String pkg = a.component != null ? a.component.getPackageName() : "";
-        NotificationHubService.NotifItem notif = host.isInlineNotifEnabled()
+        int notifMode = host.getNotifDisplayMode();
+        boolean showPreview = NotificationDisplayPolicy.shouldShowContent(notifMode);
+        NotificationHubService.NotifItem notif = showPreview
                 ? NotificationHubService.latestByPkg.get(pkg) : null;
         if (notif != null) {
             String preview = (notif.title.isEmpty() ? "" : notif.title + "：") + notif.text;
@@ -640,15 +688,33 @@ final class PopupCardController {
         }
         aRow.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        if (notif == null && NotificationHubService.activePackages.contains(pkg)) {
-            View dot = new View(act);
-            GradientDrawable dbg = new GradientDrawable();
-            dbg.setShape(GradientDrawable.OVAL);
-            dbg.setColor(theme.accent);
-            dot.setBackground(dbg);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(6), dp(6));
-            dlp.leftMargin = dp(8);
-            aRow.addView(dot, dlp);
+        boolean hasUnread = !pkg.isEmpty() && NotificationHubService.activePackages.contains(pkg);
+        if (notif == null && NotificationDisplayPolicy.shouldShowUnreadIndicator(notifMode, hasUnread)) {
+            Integer cntObj = NotificationHubService.countByPkg.get(pkg);
+            int cnt = cntObj != null ? cntObj : 1;
+            String badgeTxt = NotificationDisplayPolicy.formatCountBadge(cnt);
+            if (!badgeTxt.isEmpty()) {
+                TextView pill = makeText(badgeTxt, 9.8f, AuroraTheme.isColorBright(theme.accent) ? 0xFF0F172A : 0xFFFFFFFF, true);
+                pill.setGravity(Gravity.CENTER);
+                pill.setPadding(dp(5), dp(1), dp(5), dp(1));
+                GradientDrawable pbg = new GradientDrawable();
+                pbg.setColor(theme.accent);
+                pbg.setCornerRadius(dp(9));
+                pill.setBackground(pbg);
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, dp(16));
+                plp.leftMargin = dp(8);
+                aRow.addView(pill, plp);
+            } else {
+                View dot = new View(act);
+                GradientDrawable dbg = new GradientDrawable();
+                dbg.setShape(GradientDrawable.OVAL);
+                dbg.setColor(theme.accent);
+                dot.setBackground(dbg);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(7), dp(7));
+                dlp.leftMargin = dp(8);
+                aRow.addView(dot, dlp);
+            }
         }
 
         if (onClick != null) aRow.setOnClickListener(onClick);
