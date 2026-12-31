@@ -38,11 +38,10 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 现代分组卡片式控制中心与后台保活体检中心 (SettingsSheetController v2.4.0)：
- * - 顶部固定标题栏 + 5 大圆角分组卡片（外观与壁纸 / 首页与常用 / 手势与交互 / 后台保活与权限体检 / 工具隐私与备份）；
- * - 统一线性矢量图标 + 原生 Switch 开关 + 实时 SeekBar 滑块，彻底告别 Emoji 调试面板感；
- * - 切换开关原地局部刷新，不再关闭重弹导致闪烁与滚动条回顶；
- * - 后台保活与权限体检区在返回弹窗时自动重新检测 5 项系统状态（默认桌面/常驻服务/免电池优化/无障碍/通知使用权）。
+ * 极简分组卡片式控制中心与权限体检中心 (SettingsSheetController v3.2.3)：
+ * - 顶部权限体检聚焦 4 项核心权限 + ColorOS 后台自启动直达（4/4 就绪自动折叠为单行绿胶囊）；
+ * - 主体精简为 3 张清爽分组卡片（外观与排版 / 首页与交互 / 实用工具），彻底剔除臃肿二级折叠与低价值开关；
+ * - 24 小时制、单手重心下沉、未读动态浮现、静默圆点与自适应短导轨均固化最佳默认值。
  */
 final class SettingsSheetController {
 
@@ -56,58 +55,35 @@ final class SettingsSheetController {
         int getFavoritesCount();
         int getHiddenCount();
         String getCurrentIconShapeName();
-        String getCurrentIconPackName();
         String getCurrentFontName();
         String getCurrentDensityName();
         String getCurrentCoinActionName();
         String getCurrentClockStyleName();
-        String getCurrentSearchEngineName();
-        int getPinnedWidgetCount();
+        String getCurrentStatusBarModeName();
+        String getCurrentNotifModeName();
         void showDeviceStatus();
         void showPickFavorites();
         void showReorderFavorites();
         void applyThemePreset(int styleIdx);
         void pickGalleryWallpaper();
-        void onDimPercentChanged(int pct, boolean commit);
-        void onWallLockOnlyChanged(boolean lockOnly);
-        void onFlowAnimChanged(boolean on);
         void showIconShapePicker();
-        void showIconPackPicker();
-        void onShowIconsChanged(boolean on);
         void showFontPicker();
-        void onTextScaleChanged(float scale, boolean commit);
-        void onUse24HChanged(boolean use24h);
         void showClockStylePicker();
-        String getCurrentStatusBarModeName();
         void showStatusBarModePicker();
-        void onFavCardsChanged(boolean on);
-        void onOneHandGravityChanged(boolean on);
-        void onSurfaceUnreadHomeChanged(boolean on);
+        void showNotifModePicker();
         void onShowMediaChanged(boolean on);
-        void onShowAgendaChanged(boolean on);
-        void openWidgetManager();
         void showDensityPicker();
         void onPullDownSearchChanged(boolean on);
-        void onWaveIdleDotsChanged(boolean dots);
-        void onWaveAdaptiveAlphaChanged(boolean adaptive);
-        void showSearchEnginePicker();
-        void onCoinLeftChanged(boolean left);
+        void onLeftHandModeChanged(boolean leftHand);
         void showCoinActionPicker();
-        void onPullLaunchChanged(boolean on);
         void onDoubleTapLockChanged(boolean on);
-        String getCurrentNotifModeName();
-        void showNotifModePicker();
-        void onKeepAliveChanged(boolean on);
-        void onBiometricHideChanged(boolean on);
         void openStickyNoteEditor();
         void openCreateFolder();
         void openHiddenApps();
-        void exportBackup();
-        void importBackup();
+        void openBackupRestoreDialog();
         void openHomeSettings();
         void openBatteryOptimizationSettings();
         void openColorOsBackgroundSettings();
-        void openUsageAccessSettings();
         void openAccessibilitySettings();
         void openNotificationListenerSettings();
     }
@@ -157,13 +133,13 @@ final class SettingsSheetController {
 
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        String verName = "3.2.2";
+        String verName = "3.2.3";
         try {
             String vn = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             if (vn != null && !vn.isEmpty()) verName = vn;
         } catch (Throwable ignored) {}
         TextView titleTv = makeText(ctx, tf, host.sp(19f), theme.textPrimary, true, "流光桌面设置");
-        TextView subTv = makeText(ctx, tf, host.sp(11.5f), theme.textSecondary, false, "v" + verName + " · ColorOS 17 优化");
+        TextView subTv = makeText(ctx, tf, host.sp(11.5f), theme.textSecondary, false, "v" + verName + " · 极简清爽版");
         subTv.setPadding(0, Math.round(2 * dp), 0, 0);
         titleCol.addView(titleTv);
         titleCol.addView(subTv);
@@ -203,7 +179,7 @@ final class SettingsSheetController {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(Math.round(16 * dp), Math.round(10 * dp), Math.round(16 * dp), Math.round(28 * dp));
 
-        // ==================== 顶部系统权限与 ColorOS 17 后台体检摘要条（可展开详情） ====================
+        // ==================== 顶部核心权限体检（4/4 就绪自动折叠为单行绿胶囊） ====================
         LinearLayout healthBanner = makeGroupCard(ctx, theme, dp);
         LinearLayout bannerRow = makeBaseRow(ctx, dp);
         final VectorGlyphView bannerIcon = new VectorGlyphView(ctx, VectorGlyphView.IC_SHIELD, theme.accent, dp);
@@ -217,7 +193,7 @@ final class SettingsSheetController {
         bannerRow.addView(bannerIconWrap, biLp);
 
         LinearLayout bannerTitleCol = makeTitleCol(ctx, tf, host, theme, dp,
-                "系统权限与后台控制体检", "默认桌面 · 电池白名单 · 无障碍 · 通知 · 智能记忆模式");
+                "系统权限体检", "默认桌面 · 电池白名单 · 无障碍 · 通知使用权");
         bannerRow.addView(bannerTitleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView bannerBadge = makeText(ctx, tf, host.sp(11.6f), theme.accent, true, "");
@@ -235,45 +211,23 @@ final class SettingsSheetController {
         ghLp.topMargin = Math.round(8 * dp);
 
         statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_HOME,
-                "设为系统默认桌面", "确保按 Home 键或上滑秒回流光桌面",
+                "设为系统默认桌面", "按 Home 或上滑秒回极简桌面",
                 () -> isDefaultHomeApp(ctx), "去设置", host::openHomeSettings));
         addDivider(ctx, theme, dp, gHealth);
         statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_BATTERY,
-                "忽略电池优化（白名单）", "阻止后台省电策略异常冻结或延迟唤醒",
+                "忽略电池优化", "防止后台被系统异常冻结",
                 () -> isIgnoringBatteryOpt(ctx), "去放行", host::openBatteryOptimizationSettings));
         addDivider(ctx, theme, dp, gHealth);
         statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_LOCK,
-                "无障碍手势服务（零唤醒模式）", "驱动一键系统多任务、双击锁屏与下拉通知栏，后台零唤醒",
+                "无障碍手势服务", "支持双击锁屏、一键多任务与下拉通知栏",
                 GestureLockService::isRunning, "去开启", host::openAccessibilitySettings));
         addDivider(ctx, theme, dp, gHealth);
         statusRefreshers.add(addNotifHealthRow(ctx, dlg, tf, host, theme, dp, gHealth, statusRefreshers));
-
-        boolean keepAliveOn = prefs.getBoolean(ColorOsBackgroundPolicy.K_KEEP_ALIVE, false);
-        boolean bgRestricted = ColorOsBackgroundPolicy.isBackgroundRestricted(ctx);
-        LinearLayout advancedHealthBox = new LinearLayout(ctx);
-        advancedHealthBox.setOrientation(LinearLayout.VERTICAL);
-
-        addDivider(ctx, theme, dp, advancedHealthBox);
-        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, advancedHealthBox, VectorGlyphView.IC_LAYERS,
-                "使用情况访问权限（可选增强）", "仅前台增量同步近期应用记录，提升搜索与常用排序精准度",
-                () -> RecentAppsTracker.hasUsageAccessPermission(ctx), "去开启", host::openUsageAccessSettings));
-        addDivider(ctx, theme, dp, advancedHealthBox);
-        addSwitchRow(ctx, tf, host, theme, dp, advancedHealthBox, VectorGlyphView.IC_SHIELD,
-                "强力前台守护（可选）", "默认采用 ColorOS 17 智能记忆模式；仅低内存频繁重载时开启",
-                keepAliveOn, on -> {
-                    host.onKeepAliveChanged(on);
-                    for (Runnable r : statusRefreshers) r.run();
-                });
-        addDivider(ctx, theme, dp, advancedHealthBox);
-        String oemTitle = ColorOsBackgroundPolicy.isOplusDevice() ? "ColorOS 后台与自启动设置" : "系统耗电与自启动详情";
-        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, advancedHealthBox, VectorGlyphView.IC_SHIELD,
-                oemTitle, "建议允许后台活动与自启动；若无障碍灰显请在详情右上角「允许受限设置」",
+        addDivider(ctx, theme, dp, gHealth);
+        String oemTitle = ColorOsBackgroundPolicy.isOplusDevice() ? "ColorOS 后台与自启动" : "系统耗电与自启动详情";
+        statusRefreshers.add(addHealthCheckRow(ctx, tf, host, theme, dp, gHealth, VectorGlyphView.IC_SHIELD,
+                oemTitle, "如无障碍灰显，在详情右上角「允许受限设置」",
                 () -> !ColorOsBackgroundPolicy.isBackgroundRestricted(ctx), "已受限", host::openColorOsBackgroundSettings));
-
-        boolean autoExpandAdvanced = bgRestricted || keepAliveOn;
-        advancedHealthBox.setVisibility(autoExpandAdvanced ? View.VISIBLE : View.GONE);
-        addExpandToggleRow(ctx, tf, host, theme, dp, gHealth, "高级后台选项", advancedHealthBox, autoExpandAdvanced);
-        gHealth.addView(advancedHealthBox);
         gHealthWrap.addView(gHealth, ghLp);
 
         int initialOk = countHealthyItems(ctx);
@@ -313,8 +267,8 @@ final class SettingsSheetController {
         });
         content.addView(gHealthWrap);
 
-        // ==================== 分组 1：外观与壁纸 ====================
-        addGroupTitle(ctx, tf, host, theme, dp, content, "外观与壁纸");
+        // ==================== 分组 1：外观与排版 ====================
+        addGroupTitle(ctx, tf, host, theme, dp, content, "外观与排版");
         LinearLayout gAppearance = makeGroupCard(ctx, theme, dp);
 
         // 6 色昼夜调色盘
@@ -322,7 +276,8 @@ final class SettingsSheetController {
         paletteBox.setOrientation(LinearLayout.VERTICAL);
         paletteBox.setPadding(Math.round(14 * dp), Math.round(14 * dp), Math.round(14 * dp), Math.round(12 * dp));
 
-        TextView palLabel = makeText(ctx, tf, host.sp(12.5f), theme.textSecondary, true, "日出日落护眼壁纸（" + WeatherSyncEngine.formatSunWindow(ctx) + "）");
+        TextView palLabel = makeText(ctx, tf, host.sp(12.5f), theme.textSecondary, true,
+                "日出日落护眼壁纸（" + WeatherSyncEngine.formatSunWindow(ctx) + "）");
         palLabel.setPadding(0, 0, 0, Math.round(10 * dp));
         paletteBox.addView(palLabel);
 
@@ -390,177 +345,70 @@ final class SettingsSheetController {
             host.showClockStylePicker();
         });
 
-        LinearLayout moreAppearanceBox = new LinearLayout(ctx);
-        moreAppearanceBox.setOrientation(LinearLayout.VERTICAL);
-        moreAppearanceBox.setVisibility(View.GONE);
-
-        addDivider(ctx, theme, dp, moreAppearanceBox);
-        int curDim = prefs.getInt("dim_pct", 0);
-        addSliderRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_SUN, "壁纸暗化遮罩", curDim + "%", 70, curDim, (val, commit) -> {
-            host.onDimPercentChanged(val, commit);
-            return val + "%";
-        });
-
-        addDivider(ctx, theme, dp, moreAppearanceBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_WALLPAPER, "仅同步锁屏壁纸", "日出日落仅更新锁屏，保留当前桌面壁纸",
-                prefs.getBoolean("wall_lock_only_v1", false), host::onWallLockOnlyChanged);
-
-        addDivider(ctx, theme, dp, moreAppearanceBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_SPARK, "极光流体微动", "触摸壁纸时的微光涟漪反馈",
-                prefs.getBoolean("flow_anim", true), host::onFlowAnimChanged);
-
-        addDivider(ctx, theme, dp, moreAppearanceBox);
-        addActionRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_SHAPES, "第三方图标包", "支持 Nova / ADW 规范图标包 APK",
-                host.getCurrentIconPackName(), () -> {
+        addDivider(ctx, theme, dp, gAppearance);
+        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_DENSITY, "列表疏密程度", "调整应用行垂直呼吸间距",
+                host.getCurrentDensityName(), () -> {
             dlg.dismiss();
-            host.showIconPackPicker();
+            host.showDensityPicker();
         });
-
-        addDivider(ctx, theme, dp, moreAppearanceBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_EYE_OFF, "显示应用图标", "关闭则切换为极简纯文字模式",
-                prefs.getBoolean("show_icons", true), host::onShowIconsChanged);
-
-        addDivider(ctx, theme, dp, moreAppearanceBox);
-        float curScale = prefs.getFloat("text_scale", 1.0f);
-        int scaleStep = Math.max(0, Math.min(7, Math.round((curScale - 0.85f) / 0.05f)));
-        addSliderRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_FONT, "全局字号缩放",
-                String.format(Locale.ROOT, "%.0f%%", curScale * 100f), 7, scaleStep, (val, commit) -> {
-            float ns = 0.85f + val * 0.05f;
-            host.onTextScaleChanged(ns, commit);
-            return String.format(Locale.ROOT, "%.0f%%", ns * 100f);
-        });
-
-        addDivider(ctx, theme, dp, moreAppearanceBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreAppearanceBox, VectorGlyphView.IC_CLOCK, "24 小时制时钟", "关闭则显示 12 小时制",
-                prefs.getBoolean("use_24h", true), host::onUse24HChanged);
-
-        addExpandToggleRow(ctx, tf, host, theme, dp, gAppearance, "更多外观细节", moreAppearanceBox);
-        gAppearance.addView(moreAppearanceBox);
         content.addView(gAppearance);
 
-        // ==================== 分组 2：首页、通知与常用 ====================
-        addGroupTitle(ctx, tf, host, theme, dp, content, "首页、通知与常用");
+        // ==================== 分组 2：首页与交互 ====================
+        addGroupTitle(ctx, tf, host, theme, dp, content, "首页与交互");
         LinearLayout gHome = makeGroupCard(ctx, theme, dp);
 
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_STAR, "勾选第一页常用应用", "选择固定在首页的高频应用",
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_STAR, "勾选常用应用", "选择固定在首页的高频应用",
                 "已选 " + host.getFavoritesCount() + " 个", () -> {
             dlg.dismiss();
             host.showPickFavorites();
         });
 
         addDivider(ctx, theme, dp, gHome);
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_SORT, "调整常用应用顺序", "自定义首页应用上下排列", "", () -> {
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_SORT, "调整常用顺序", "自定义首页应用上下排列", "", () -> {
             dlg.dismiss();
             host.showReorderFavorites();
         });
 
         addDivider(ctx, theme, dp, gHome);
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_BELL, "通知显示方式", "默认仅提示有新通知，点击进入应用查看内容",
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_BELL, "通知显示方式", "默认仅提示新通知，点进应用自动消点",
                 host.getCurrentNotifModeName(), () -> {
             dlg.dismiss();
             host.showNotifModePicker();
         });
 
         addDivider(ctx, theme, dp, gHome);
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_BATTERY, "顶部状态栏信息", "切换按需电量 / 常显电量 / 温度与运存",
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_BATTERY, "顶部状态栏信息", "按需电量 / 常显电量 / 温度与运存",
                 host.getCurrentStatusBarModeName(), () -> {
             dlg.dismiss();
             host.showStatusBarModePicker();
         });
 
         addDivider(ctx, theme, dp, gHome);
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_CARD, "桌面原生小组件 (Widgets)", "将系统天气、待办等微件贴到首页顶部一体流",
-                "已贴 " + host.getPinnedWidgetCount() + " 个", () -> {
-            dlg.dismiss();
-            host.openWidgetManager();
-        });
-
-        addDivider(ctx, theme, dp, gHome);
-        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_DENSITY, "列表疏密程度", "调整应用行垂直呼吸间距",
-                host.getCurrentDensityName(), () -> {
-            dlg.dismiss();
-            host.showDensityPicker();
-        });
-
-        LinearLayout moreHomeBox = new LinearLayout(ctx);
-        moreHomeBox.setOrientation(LinearLayout.VERTICAL);
-        moreHomeBox.setVisibility(View.GONE);
-
-        addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_BELL, "首页动态浮现未读通知应用", "非首页应用来消息时临时呈现在首页，清除即隐退",
-                prefs.getBoolean("surface_unread_home_v1", true), host::onSurfaceUnreadHomeChanged);
-
-        addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_CARD, "常用应用毛玻璃底衬", "为首页常用应用行添加柔光卡片背景",
-                prefs.getBoolean("fav_cards_v2", false), host::onFavCardsChanged);
-
-        addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_GESTURE, "单手黄金区重心下沉", "常用较少时自动下移列表至拇指舒适区",
-                prefs.getBoolean("one_hand_gravity_v1", true), host::onOneHandGravityChanged);
-
-        addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_SPARK, "顶部一览媒体控制条", "播放媒体时自动浮现极简毛玻璃播控卡片",
+        addSwitchRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_MUSIC, "顶部媒体控制条", "播放音视频时自动显示毛玻璃播控卡片",
                 prefs.getBoolean("show_media", true), host::onShowMediaChanged);
 
-        addDivider(ctx, theme, dp, moreHomeBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreHomeBox, VectorGlyphView.IC_CLOCK, "顶部一览近期日程", "在首页状态栏下方展示即将开始的日历事件",
-                prefs.getBoolean("show_agenda", false), host::onShowAgendaChanged);
-
-        addExpandToggleRow(ctx, tf, host, theme, dp, gHome, "更多排版细节", moreHomeBox);
-        gHome.addView(moreHomeBox);
-        content.addView(gHome);
-
-        // ==================== 分组 3：手势与交互 ====================
-        addGroupTitle(ctx, tf, host, theme, dp, content, "手势与交互");
-        LinearLayout gGesture = makeGroupCard(ctx, theme, dp);
-
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "首页下拉呼出极速搜索", "关闭则首页下拉直接展开系统通知栏",
-                prefs.getBoolean("pull_down_search_v1", true), host::onPullDownSearchChanged);
-
-        addDivider(ctx, theme, dp, gGesture);
-        addActionRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_GESTURE, "悬浮按钮轻点动作", "切换极速搜索、系统多任务后台、语音或隐藏",
+        addDivider(ctx, theme, dp, gHome);
+        addActionRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_GESTURE, "悬浮按钮轻点动作", "切换极速搜索、系统多任务、语音或隐藏",
                 host.getCurrentCoinActionName(), () -> {
             dlg.dismiss();
             host.showCoinActionPicker();
         });
 
-        addDivider(ctx, theme, dp, gGesture);
-        addSwitchRow(ctx, tf, host, theme, dp, gGesture, VectorGlyphView.IC_LOCK, "双击空白处熄屏锁屏", "点应用图标 0 延迟秒开，仅空白区响应双击锁屏",
+        addDivider(ctx, theme, dp, gHome);
+        addSwitchRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_GESTURE, "左手单手模式", "将悬浮按钮与主字母导轨切换至左侧（双侧均可滑动）",
+                prefs.getBoolean("coin_left_v1", false), host::onLeftHandModeChanged);
+
+        addDivider(ctx, theme, dp, gHome);
+        addSwitchRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_SEARCH, "首页下拉呼出搜索", "关闭则首页下拉直接展开系统通知栏",
+                prefs.getBoolean("pull_down_search_v1", true), host::onPullDownSearchChanged);
+
+        addDivider(ctx, theme, dp, gHome);
+        addSwitchRow(ctx, tf, host, theme, dp, gHome, VectorGlyphView.IC_LOCK, "双击空白处熄屏", "点击图标 0 延迟秒开，仅空白区响应双击锁屏",
                 prefs.getBoolean("double_tap_lock", true), host::onDoubleTapLockChanged);
+        content.addView(gHome);
 
-        LinearLayout moreGestureBox = new LinearLayout(ctx);
-        moreGestureBox.setOrientation(LinearLayout.VERTICAL);
-        moreGestureBox.setVisibility(View.GONE);
-
-        addDivider(ctx, theme, dp, moreGestureBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_SPARK, "字母导轨静默圆点模式", "静止显示极简圆点，触碰展开流体字母",
-                prefs.getBoolean("wave_idle_dots_v1", true), host::onWaveIdleDotsChanged);
-
-        addDivider(ctx, theme, dp, moreGestureBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_SPARK, "自适应字母导轨", "仅显示实际存在应用的首字母，关闭则显示完整 A-Z",
-                prefs.getBoolean("wave_adaptive_alpha_v1", true), host::onWaveAdaptiveAlphaChanged);
-
-        addDivider(ctx, theme, dp, moreGestureBox);
-        addActionRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_SEARCH, "默认网页搜索引擎", "极速搜索输入关键词后一键跳转网页搜索",
-                host.getCurrentSearchEngineName(), () -> {
-            dlg.dismiss();
-            host.showSearchEnginePicker();
-        });
-
-        addDivider(ctx, theme, dp, moreGestureBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_GESTURE, "悬浮多任务按钮靠左", "适配左手单手握持习惯（默认在右下角）",
-                prefs.getBoolean("coin_left_v1", false), host::onCoinLeftChanged);
-
-        addDivider(ctx, theme, dp, moreGestureBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreGestureBox, VectorGlyphView.IC_SPARK, "波浪导轨内拉直达", "在字母导轨停留后向内拉动直接打开首位应用",
-                prefs.getBoolean("pull_launch", true), host::onPullLaunchChanged);
-
-        addExpandToggleRow(ctx, tf, host, theme, dp, gGesture, "更多交互微调", moreGestureBox);
-        gGesture.addView(moreGestureBox);
-        content.addView(gGesture);
-
-        // ==================== 分组 4：工具、隐私与数据 ====================
-        addGroupTitle(ctx, tf, host, theme, dp, content, "工具、隐私与数据");
+        // ==================== 分组 3：实用工具 ====================
+        addGroupTitle(ctx, tf, host, theme, dp, content, "实用工具");
         LinearLayout gTools = makeGroupCard(ctx, theme, dp);
 
         addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_NOTE, "桌面速记便签", "编辑或清空取件码与待办备忘", "", () -> {
@@ -581,28 +429,12 @@ final class SettingsSheetController {
             host.openHiddenApps();
         });
 
-        LinearLayout moreToolsBox = new LinearLayout(ctx);
-        moreToolsBox.setOrientation(LinearLayout.VERTICAL);
-        moreToolsBox.setVisibility(View.GONE);
-
-        addDivider(ctx, theme, dp, moreToolsBox);
-        addSwitchRow(ctx, tf, host, theme, dp, moreToolsBox, VectorGlyphView.IC_SHIELD, "隐藏应用生物识别锁", "查看隐藏应用前需验证指纹/面容或锁屏密码",
-                prefs.getBoolean("biometric_hide", false), host::onBiometricHideChanged);
-
-        addDivider(ctx, theme, dp, moreToolsBox);
-        addActionRow(ctx, tf, host, theme, dp, moreToolsBox, VectorGlyphView.IC_BACKUP, "导出本地配置备份", "将常用、文件夹与外观偏好导出为 JSON", "", () -> {
+        addDivider(ctx, theme, dp, gTools);
+        addActionRow(ctx, tf, host, theme, dp, gTools, VectorGlyphView.IC_BACKUP, "配置备份与还原", "导出或导入本地 JSON 布局备份", "", () -> {
             dlg.dismiss();
-            host.exportBackup();
+            host.openBackupRestoreDialog();
         });
 
-        addDivider(ctx, theme, dp, moreToolsBox);
-        addActionRow(ctx, tf, host, theme, dp, moreToolsBox, VectorGlyphView.IC_BACKUP, "导入本地配置备份", "从 JSON 备份文件一键还原桌面布局", "", () -> {
-            dlg.dismiss();
-            host.importBackup();
-        });
-
-        addExpandToggleRow(ctx, tf, host, theme, dp, gTools, "隐私锁与备份", moreToolsBox);
-        gTools.addView(moreToolsBox);
         content.addView(gTools);
 
         scroll.addView(content);
@@ -724,30 +556,6 @@ final class SettingsSheetController {
         return refresh;
     }
 
-    private static void addExpandToggleRow(Context ctx, Typeface tf, Host host, AuroraTheme theme, float dp,
-                                           LinearLayout card, String label, final LinearLayout targetBox) {
-        addExpandToggleRow(ctx, tf, host, theme, dp, card, label, targetBox, false);
-    }
-
-    private static void addExpandToggleRow(Context ctx, Typeface tf, Host host, AuroraTheme theme, float dp,
-                                           LinearLayout card, String label, final LinearLayout targetBox,
-                                           boolean initialExpanded) {
-        addDivider(ctx, theme, dp, card);
-        LinearLayout row = makeBaseRow(ctx, dp);
-        TextView titleTv = makeText(ctx, tf, host.sp(13.2f), theme.accent, true, label);
-        row.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final TextView stateTv = makeText(ctx, tf, host.sp(12.2f), theme.textSecondary, false,
-                initialExpanded ? "收起 ▴" : "展开 ›");
-        row.addView(stateTv);
-        row.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            boolean nextVis = targetBox.getVisibility() != View.VISIBLE;
-            targetBox.setVisibility(nextVis ? View.VISIBLE : View.GONE);
-            stateTv.setText(nextVis ? "收起 ▴" : "展开 ›");
-        });
-        card.addView(row);
-    }
-
     // ---------- 现代设置卡片构建器 ----------
     private static void addGroupTitle(Context ctx, Typeface tf, Host host, AuroraTheme theme, float dp, LinearLayout parent, String title) {
         TextView tv = makeText(ctx, tf, host.sp(12.2f), theme.accent, true, title);
@@ -820,54 +628,6 @@ final class SettingsSheetController {
         row.setOnClickListener(v -> sw.toggle());
         row.addView(sw);
         card.addView(row);
-    }
-
-    interface SliderCallback { String onValue(int progress, boolean commit); }
-
-    private static void addSliderRow(Context ctx, Typeface tf, Host host, AuroraTheme theme, float dp,
-                                     LinearLayout card, int iconType, String title, String initialValue,
-                                     int max, int initialProgress, final SliderCallback cb) {
-        LinearLayout wrap = new LinearLayout(ctx);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(Math.round(14 * dp), Math.round(11 * dp), Math.round(14 * dp), Math.round(10 * dp));
-
-        LinearLayout top = new LinearLayout(ctx);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.addView(makeIconWrap(ctx, theme, dp, iconType));
-        TextView titleTv = makeText(ctx, tf, host.sp(14.2f), theme.textPrimary, false, title);
-        top.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final TextView valTv = makeText(ctx, tf, host.sp(12.5f), theme.accent, true, initialValue);
-        valTv.setFontFeatureSettings("tnum");
-        top.addView(valTv);
-        wrap.addView(top);
-
-        SeekBar bar = new SeekBar(ctx);
-        bar.setMax(max);
-        bar.setProgress(initialProgress);
-        if (Build.VERSION.SDK_INT >= 21) {
-            ColorStateList accentList = ColorStateList.valueOf(theme.accent);
-            bar.setThumbTintList(accentList);
-            bar.setProgressTintList(accentList);
-        }
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) {
-                    valTv.setText(cb.onValue(progress, false));
-                }
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {
-                valTv.setText(cb.onValue(seekBar.getProgress(), true));
-            }
-        });
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = Math.round(4 * dp);
-        blp.leftMargin = Math.round(30 * dp);
-        wrap.addView(bar, blp);
-
-        card.addView(wrap);
     }
 
     interface BoolSupplier { boolean get(); }

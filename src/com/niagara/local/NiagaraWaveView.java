@@ -263,7 +263,7 @@ final class NiagaraWaveView extends View {
         return waveEngaged || scrubActive;
     }
 
-    private float railWidth() { return silentAtRest ? (18f * dp) : (42f * dp); }
+    private float railWidth() { return silentAtRest ? (26f * dp) : (42f * dp); }
     private float pullThreshold() { return 84f * dp; }
 
     private float slotHeight() {
@@ -285,29 +285,25 @@ final class NiagaraWaveView extends View {
     }
 
     /**
-     * 更新系统边缘手势排除区。
-     * 跟随态：以触点 Y 为中心上下各 90dp（总高 180dp ≤ 200dp 系统上限），到边界时整体平移以保持高度；
-     * 常驻态：覆盖拇指黄金停留区（约 45% 高度处起 160dp）。坐标系为本 View 局部坐标。
+     * 更新系统边缘手势排除区：
+     * - 借助 WaveRailGeometry 严守 Android 200dp 单边上限；
+     * - 静默侧导轨同样在拇指中下黄金段注册 24dp 宽排除区，避免左边缘竖滑字母被系统侧滑返回抢占，
+     *   同时将导轨上方大片屏幕边缘留给系统原生侧滑返回。
      */
     void updateSystemGestureExclusion(float touchLocalY, boolean isTracking) {
         if (Build.VERSION.SDK_INT < 29) return;
         int h = getHeight();
         int w = getWidth();
         if (w <= 0 || h <= 0) return;
-        if (silentAtRest && !isTracking) {
+        int rw = Math.min(w, (int) (silentAtRest ? (24f * dp) : railWidth()));
+        int[] range = WaveRailGeometry.computeExclusionRangePx(h, touchLocalY, isTracking, dp);
+        if (range[1] <= range[0]) {
             setSystemGestureExclusionRects(Collections.<Rect>emptyList());
             return;
         }
-        int rw = Math.min(w, (int) railWidth());
-        int span = (int) Math.min(h, (isTracking ? EXCLUSION_TRACK_HALF_DP * 2f : EXCLUSION_IDLE_HEIGHT_DP) * dp);
-        int maxTop = Math.max(0, h - span);
-        int topY = isTracking
-                ? Math.round(touchLocalY - EXCLUSION_TRACK_HALF_DP * dp)
-                : (int) (h * 0.45f);
-        topY = Math.max(0, Math.min(maxTop, topY));
         Rect r = alignLeft
-                ? new Rect(0, topY, rw, topY + span)
-                : new Rect(w - rw, topY, w, topY + span);
+                ? new Rect(0, range[0], rw, range[1])
+                : new Rect(w - rw, range[0], w, range[1]);
         setSystemGestureExclusionRects(Collections.singletonList(r));
     }
 
@@ -605,7 +601,7 @@ final class NiagaraWaveView extends View {
             float dxInward = inwardDepthPx - downDepthPx;
 
             if (!waveEngaged) {
-                if (dxInward > 16.0f * dp && dxInward > dy * 1.15f) {
+                if (dxInward > 14.0f * dp && dxInward > dy * 1.15f) {
                     removeCallbacks(delayedEngageTask);
                     if (backSwipePreferred && listener != null) {
                         backSwipeHandled = true;
@@ -613,10 +609,12 @@ final class NiagaraWaveView extends View {
                         cancelAndCooldown(320L);
                         return true;
                     }
+                    // 首页主态下向内微推直接展开波浪（根治左边缘微内滑死锁无响应 Bug）
+                    engageWaveNow(y, inwardDepthPx, fromLeft);
                     return true;
                 }
 
-                if (dy > 4.0f * dp && dy >= dxInward * 0.75f) {
+                if (dy > 4.0f * dp && dy >= dxInward * 0.70f) {
                     removeCallbacks(delayedEngageTask);
                     engageWaveNow(y, inwardDepthPx, fromLeft);
                     return true;
@@ -636,7 +634,7 @@ final class NiagaraWaveView extends View {
                 return true;
             }
             if (!waveEngaged) {
-                if (action == MotionEvent.ACTION_UP && getHeight() > 0) {
+                if (!silentAtRest && action == MotionEvent.ACTION_UP && getHeight() > 0) {
                     float dy = Math.abs(y - downY);
                     float dxInward = Math.abs(inwardDepthPx - downDepthPx);
                     if (dy < 14f * dp && dxInward < 20f * dp) {

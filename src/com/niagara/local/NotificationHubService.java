@@ -118,7 +118,7 @@ public class NotificationHubService extends NotificationListenerService {
         }
     }
 
-    /** 通知服务可见性门控：切回前台且存在脏标记时单次合并刷新；退后台立即取消待定防抖任务。 */
+    /** 通知服务可见性门控：切回前台主动异步校准一次系统快照，杜绝系统漏回调导致的幽灵红点；退后台立即取消待定防抖任务。 */
     static void setLauncherVisible(boolean visible) {
         launcherVisible = visible;
         NotificationHubService s = instance;
@@ -127,10 +127,9 @@ public class NotificationHubService extends NotificationListenerService {
             s.coalesceHandler.removeCallbacks(s.debouncedRebuildTask);
             return;
         }
-        if (snapshotDirty) {
-            s.coalesceHandler.removeCallbacks(s.debouncedRebuildTask);
-            s.coalesceHandler.post(s.debouncedRebuildTask);
-        }
+        snapshotDirty = true;
+        s.coalesceHandler.removeCallbacks(s.debouncedRebuildTask);
+        s.coalesceHandler.post(s.debouncedRebuildTask);
     }
 
     private static boolean isListenerPermissionEnabled(Context ctx) {
@@ -342,7 +341,7 @@ public class NotificationHubService extends NotificationListenerService {
                         }
                     }
 
-                    if (sbn.isOngoing()) continue;
+                    if (sbn.isOngoing() || !sbn.isClearable()) continue;
                     if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) continue;
                     if (t == null && tx == null) continue;
                     String pkgName = sbn.getPackageName();
@@ -551,21 +550,45 @@ public class NotificationHubService extends NotificationListenerService {
 
     static int cancelAllForPackage(String pkg) {
         NotificationHubService s = instance;
-        if (s == null || pkg == null) return 0;
-        List<NotifItem> items = allByPkg.get(pkg);
-        if (items == null || items.isEmpty()) return 0;
+        if (s == null || pkg == null || pkg.isEmpty()) return 0;
+
         int cleared = 0;
         Set<String> clearedKeys = new HashSet<>();
-        for (NotifItem it : items) {
-            if (it != null && it.isClearable && it.key != null) {
-                try {
-                    s.cancelNotification(it.key);
-                    clearedKeys.add(it.key);
-                    cleared++;
-                } catch (Throwable ignored) {}
+
+        // 1. 优先实时遍历系统活跃通知，彻底清除超过前 5 条的历史消息及可清除群组摘要（根治微信多条消息划不干净）
+        try {
+            StatusBarNotification[] live = s.getActiveNotifications();
+            if (live != null) {
+                for (StatusBarNotification sbn : live) {
+                    if (sbn == null || !pkg.equals(sbn.getPackageName())) continue;
+                    if (sbn.isOngoing() || !sbn.isClearable()) continue;
+                    Notification n = sbn.getNotification();
+                    if (n != null && Notification.CATEGORY_TRANSPORT.equals(n.category)) continue;
+                    String key = sbn.getKey();
+                    if (key != null && clearedKeys.add(key)) {
+                        try {
+                            s.cancelNotification(key);
+                            cleared++;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. 兜底遍历本地快照，确保快照内残留项也被请求取消
+        List<NotifItem> items = allByPkg.get(pkg);
+        if (items != null) {
+            for (NotifItem it : items) {
+                if (it != null && it.isClearable && it.key != null && clearedKeys.add(it.key)) {
+                    try {
+                        s.cancelNotification(it.key);
+                        cleared++;
+                    } catch (Throwable ignored) {}
+                }
             }
         }
-        if (cleared > 0) {
+
+        if (cleared > 0 || allByPkg.containsKey(pkg) || activePackages.contains(pkg)) {
             Map<String, List<NotifItem>> src = allByPkg;
             Map<String, List<NotifItem>> nextAll = new HashMap<>();
             Map<String, NotifItem> nextLatest = new HashMap<>();
@@ -579,27 +602,22 @@ public class NotificationHubService extends NotificationListenerService {
                         nextCounts.put(k, list.size());
                         nextLatest.put(k, list.get(0));
                     }
-                    continue;
-                }
-                List<NotifItem> kept = new ArrayList<>();
-                for (NotifItem it : e.getValue()) {
-                    if (it != null && !clearedKeys.contains(it.key)) {
-                        kept.add(it);
-                    }
-                }
-                if (!kept.isEmpty()) {
-                    nextAll.put(k, kept);
-                    nextCounts.put(k, kept.size());
-                    nextLatest.put(k, kept.get(0));
                 }
             }
             allByPkg = nextAll;
             latestByPkg = nextLatest;
             countByPkg = nextCounts;
             activePackages = new HashSet<>(nextAll.keySet());
-            notifyLauncher();
+            s.coalesceHandler.post(NotificationHubService::notifyLauncher);
         }
         return cleared;
+    }
+
+    /** 启动应用后在后台线程静默清除该应用全部可清除系统通知，主线程零阻塞。 */
+    static void cancelAllForPackageAsync(final String pkg) {
+        if (pkg == null || pkg.isEmpty() || instance == null) return;
+        if (!activePackages.contains(pkg) && !allByPkg.containsKey(pkg)) return;
+        AppExecutors.getInstance().computation().execute(() -> cancelAllForPackage(pkg));
     }
 
     private static void notifyLauncher() {
