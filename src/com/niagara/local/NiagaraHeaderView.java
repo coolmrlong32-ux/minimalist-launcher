@@ -382,7 +382,7 @@ final class NiagaraHeaderView extends LinearLayout {
     void applyClockStyle(int style) {
         this.clockStyle = Math.max(CLOCK_CLASSIC, Math.min(CLOCK_CENTERED, style));
         boolean centered = (this.clockStyle == CLOCK_CENTERED);
-        contentBox.setPadding(centered ? dp(12) : 0, 0, 0, 0);
+        contentBox.setPadding(centered ? dp(6) : 0, 0, 0, 0);
         contentBox.setGravity(centered ? Gravity.CENTER_HORIZONTAL : Gravity.START);
         heroStatusBar.setCentered(centered);
 

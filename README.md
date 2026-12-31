@@ -1,6 +1,19 @@
-# 极简桌面 (Minimalist Launcher · v3.2.2)
+# 极简桌面 (Minimalist Launcher · v3.2.3)
 
-一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、纯净系统后台交互、毛玻璃微卡顶部媒体控制条、隐私极简通知到达提醒、App Pop-up 关联子应用集合、动态未读通知浮现、自适应流体字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
+一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、纯净系统后台交互、毛玻璃微卡顶部媒体控制条、隐私极简通知到达提醒与点进自动消点、App Pop-up 关联子应用集合、拇指黄金区双侧字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
+
+## v3.2.3 深度优化与设置瘦身（通知左滑/点进秒清 · 左侧防误触 · 短导轨轻松够 A · 设置去冗余）
+- **彻底修复微信等应用左滑消不掉通知 & 点进自动清除系统通知 ([`NotificationHubService`](src/com/niagara/local/NotificationHubService.java) + [`MainActivity`](src/com/niagara/local/MainActivity.java))**：
+  - 过滤不可清除通知（`!sbn.isClearable()`），根治 Google 等系统常驻卡片产生清不掉的幽灵绿点；
+  - `cancelAllForPackage()` 改为直扫实时 `getActiveNotifications()`，一次性清掉超过前 5 条的历史消息与可清除群组摘要，彻底解决微信多条消息划不干净问题；
+  - 有未读通知的应用行（如短名「微信」）支持从整行任意水平位置起手左滑（同时保留右侧空白双击锁屏），放宽触发距离与极角至 `14dp / 1.45f / 44dp`；
+  - 从桌面点击启动应用后在后台线程静默清除该应用的可清除系统通知（0ms 启动延迟），回桌面主动异步校准一次快照，告别残留红点。
+- **左侧字母导轨彻底可用 + 单手拇指区短导轨轻松够到 `★` / `A` ([`WaveRailGeometry`](src/com/niagara/local/WaveRailGeometry.java) + [`NiagaraWaveView`](src/com/niagara/local/NiagaraWaveView.java) + [`MainActivity`](src/com/niagara/local/MainActivity.java))**：
+  - 修复 `NiagaraWaveView` 在首页左边缘轻微内滑时的手势死锁 Bug；静默左侧热区拓宽至 `26dp` 并在拇指中下段注册 `24dp` 宽系统返回排除区，同时将列表左内边距调整至 `28dp` 与应用图标物理隔离，静默态轻点不误触发；
+  - 新增 `WaveRailGeometry`，将导轨高度压缩至 `250dp–380dp`（≤ 屏幕 46%）并贴底锚定于悬浮钮上方，使最上方的 `★` 与 `A` 落入单手大拇指自然弧区；支持「左手单手模式」一键同步切换悬浮钮与主圆点导轨侧。
+- **控制中心大刀阔斧瘦身 ([`SettingsSheetController`](src/com/niagara/local/SettingsSheetController.java))**：
+  - 彻底剔除 5 处臃肿二级折叠与 20+ 项低价值/微调开关（含使用情况权限、强力前台守护、24 小时制开关、近期日程、小组件管理、字号/暗化滑块等），24 小时制自动跟随系统，最佳默认行为直接固化；
+  - 主体精简为 3 张清爽直给卡片（外观与排版 / 首页与交互 / 实用工具），导出/导入合并为「配置备份与还原」单行弹窗，完整兼容旧备份文件。
 
 ## v3.2.2 优化更新（设置中心降噪 · 通知隐私极简默认 · 桌面播放器比例重构）
 - **控制中心与后台体检折叠降噪 ([`SettingsSheetController`](src/com/niagara/local/SettingsSheetController.java))**：

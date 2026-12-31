@@ -482,7 +482,9 @@ public class MainActivity extends Activity {
 
     private final Runnable refreshNotificationsTask = () -> {
         if (!isStarted) return;
-        if (!inAllAppsMode && !searchActive && prefs.getBoolean(K_SURFACE_UNREAD_HOME, true)) {
+        int notifMode = prefsStore != null
+                ? prefsStore.getNotifDisplayMode() : NotificationDisplayPolicy.MODE_BADGE_ONLY;
+        if (!inAllAppsMode && !searchActive && NotificationDisplayPolicy.shouldSurfaceUnreadApp(notifMode, true)) {
             List<String> nextSurfaced = computeSurfacedUnreadKeys();
             if (!nextSurfaced.equals(lastSurfacedKeys)) {
                 rebuildStreamRows();
@@ -624,7 +626,10 @@ public class MainActivity extends Activity {
             KeepAliveService.startServiceSafely(this);
         }
 
-        // 返回桌面立即绑定媒体会话并刷新太阳经纬度缓存，零延迟、零主线程 IPC
+        // 返回桌面立即绑定媒体会话、同步系统时间制式并刷新太阳经纬度缓存，零延迟、零主线程 IPC
+        if (niagaraHeaderView != null) {
+            niagaraHeaderView.setUse24Hour(android.text.format.DateFormat.is24HourFormat(this));
+        }
         bindActiveMediaSessionAsync();
         WeatherSyncEngine.refreshSolarLocationAsync(this);
 
@@ -842,7 +847,7 @@ public class MainActivity extends Activity {
 
         // 1. 底层：日出/日落护眼柔光壁纸画布（单次绘制零重影）
         backdropView = new AuroraBackdropView(this);
-        backdropView.configure(theme, prefs.getInt(K_DIM_PCT, 0), prefs.getBoolean(K_FLOW_ANIM, true));
+        backdropView.configure(theme, prefs.getInt(K_DIM_PCT, 0), true);
         blurSceneContainer.addView(backdropView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -860,7 +865,7 @@ public class MainActivity extends Activity {
                 typeface,
                 textScale,
                 prefs.getInt(K_CLOCK_STYLE, NiagaraHeaderView.CLOCK_CLASSIC),
-                prefs.getBoolean(K_USE_24H, true),
+                android.text.format.DateFormat.is24HourFormat(this),
                 resolveStatusBarMode(),
                 new NiagaraHeaderView.Callbacks() {
                     @Override public void onClockClick() {
@@ -946,22 +951,22 @@ public class MainActivity extends Activity {
         blurSceneContainer.addView(mainColumn, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 3. 左右双侧流体字母波浪导轨（自适应字母 + 静默圆点 + 无圆球纯字母涌出 + 左边缘静止零抢系统返回）
+        // 3. 左右双侧紧凑拇指区流体字母波浪导轨（支持单手左右手模式切换 + 双侧均可竖滑呼出）
+        boolean leftHandMode = prefs.getBoolean(K_COIN_LEFT, false);
         rightWaveBar = new NiagaraWaveView(this, WAVE_SYMBOLS);
         rightWaveBar.setAlignLeft(false);
+        rightWaveBar.setSilentAtRest(leftHandMode);
         leftGhostWaveBar = new NiagaraWaveView(this, WAVE_SYMBOLS);
         leftGhostWaveBar.setAlignLeft(true);
-        leftGhostWaveBar.setSilentAtRest(true);
+        leftGhostWaveBar.setSilentAtRest(!leftHandMode);
         leftGhostWaveBar.setVisibility(View.VISIBLE);
 
-        boolean idleDots = prefs.getBoolean(K_WAVE_IDLE_DOTS, true);
-        boolean pullLaunch = prefs.getBoolean(K_PULL_LAUNCH, true);
         rightWaveBar.bindStyle(theme, typeface);
-        rightWaveBar.setIdleDotsMode(idleDots);
-        rightWaveBar.setPullLaunchEnabled(pullLaunch);
+        rightWaveBar.setIdleDotsMode(true);
+        rightWaveBar.setPullLaunchEnabled(true);
         leftGhostWaveBar.bindStyle(theme, typeface);
-        leftGhostWaveBar.setIdleDotsMode(idleDots);
-        leftGhostWaveBar.setPullLaunchEnabled(pullLaunch);
+        leftGhostWaveBar.setIdleDotsMode(true);
+        leftGhostWaveBar.setPullLaunchEnabled(true);
 
         NiagaraWaveView.Listener waveListener = new NiagaraWaveView.Listener() {
             @Override
@@ -984,7 +989,7 @@ public class MainActivity extends Activity {
                 uiHandler.removeCallbacks(clearHighlightTask);
                 uiHandler.postDelayed(clearHighlightTask, 900);
 
-                if (triggerPullLaunch && prefs.getBoolean(K_PULL_LAUNCH, true)) {
+                if (triggerPullLaunch) {
                     AppEntry top = letterTopApp.get(letter);
                     if (top != null) {
                         Toast.makeText(MainActivity.this, "直达：" + top.label, Toast.LENGTH_SHORT).show();
@@ -1134,12 +1139,7 @@ public class MainActivity extends Activity {
             applySearchBarInsets();
             applyOneHandedListPadding();
 
-            for (NiagaraWaveView wb : new NiagaraWaveView[]{leftGhostWaveBar, rightWaveBar}) {
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wb.getLayoutParams();
-                lp.topMargin = topInset + dp(164);
-                lp.bottomMargin = navBottom + dp(88);
-                wb.setLayoutParams(lp);
-            }
+            applyWaveRailsGeometry();
             boolean coinOnLeft = prefs.getBoolean(K_COIN_LEFT, false);
             coinLp.gravity = Gravity.BOTTOM | (coinOnLeft ? Gravity.START : Gravity.END);
             coinLp.bottomMargin = navBottom + dp(20);
@@ -1152,6 +1152,35 @@ public class MainActivity extends Activity {
         });
 
         return root;
+    }
+
+    /** 将左右字母导轨收短并贴底锚定在单手拇指黄金弧区，确保单手轻松够到顶部 ★ 与 A。 */
+    private void applyWaveRailsGeometry() {
+        if (rightWaveBar == null && leftGhostWaveBar == null) return;
+        int screenH = workspaceRoot != null && workspaceRoot.getHeight() > 0
+                ? workspaceRoot.getHeight()
+                : getResources().getDisplayMetrics().heightPixels;
+        if (screenH <= 0) return;
+        String syms = rightWaveBar != null ? rightWaveBar.getSymbols()
+                : (leftGhostWaveBar != null ? leftGhostWaveBar.getSymbols() : WAVE_SYMBOLS);
+        int symCount = syms != null ? syms.length() : WAVE_SYMBOLS.length();
+        int railH = WaveRailGeometry.computeRailHeightPx(screenH, currentTopInsetPx, currentNavBottomPx, symCount, dpUnit);
+        int topM = WaveRailGeometry.computeTopMarginPx(screenH, currentTopInsetPx, currentNavBottomPx, railH, dpUnit);
+        int botM = WaveRailGeometry.computeBottomMarginPx(currentNavBottomPx, dpUnit);
+
+        for (NiagaraWaveView wb : new NiagaraWaveView[]{leftGhostWaveBar, rightWaveBar}) {
+            if (wb == null) continue;
+            ViewGroup.LayoutParams rawLp = wb.getLayoutParams();
+            if (rawLp instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
+                if (lp.height != railH || lp.topMargin != topM || lp.bottomMargin != botM) {
+                    lp.height = railH;
+                    lp.topMargin = topM;
+                    lp.bottomMargin = botM;
+                    wb.setLayoutParams(lp);
+                }
+            }
+        }
     }
 
     private void applySearchBarInsets() {
@@ -1419,7 +1448,7 @@ public class MainActivity extends Activity {
 
     private void applyOneHandedListPadding() {
         if (streamListView == null) return;
-        int left = dp(22);
+        int left = dp(28);
         int right = dp(34);
         int navBot = currentNavBottomPx;
 
@@ -1456,10 +1485,6 @@ public class MainActivity extends Activity {
             streamListView.setPadding(left, homeTopPad, right, botPad);
         }
         if (niagaraHeaderView == null) return;
-        if (!prefs.getBoolean(K_ONE_HAND_GRAVITY, true)) {
-            niagaraHeaderView.setGravitySpacerHeight(dp(16));
-            return;
-        }
         int listH = streamListView.getHeight();
         int listW = streamListView.getWidth() - left - right;
         if (listH <= 0 || listW <= 0) {
@@ -2383,8 +2408,9 @@ public class MainActivity extends Activity {
                     touchDownInHeader = true;
                 }
                 int w = getWindow().getDecorView().getWidth();
-                int leftEdgeGuard = dp(20);
-                int rightEdgeGuard = dp(44);
+                boolean leftHand = prefs.getBoolean(K_COIN_LEFT, false);
+                int leftEdgeGuard = leftHand ? dp(44) : dp(26);
+                int rightEdgeGuard = leftHand ? dp(26) : dp(44);
                 boolean inWaveEdge = (touchStartX > w - rightEdgeGuard) || (touchStartX < leftEdgeGuard);
                 touchDownInWaveEdge = inWaveEdge;
                 if (!inWaveEdge
@@ -2419,7 +2445,8 @@ public class MainActivity extends Activity {
                                 swipedRowView = child;
                                 touchDownOnAppRow = true;
 
-                                // 精确识别应用行右侧大片空白区为桌面空白，支持双击熄屏
+                                // 精确识别应用行右侧大片空白区为桌面空白（支持双击熄屏）；
+                                // 若该行存在未读通知，保留 swipedRowPos 以支持从整行任意位置起手左滑清除（根治「微信」等短名应用左滑失灵）
                                 if (row.app != null && child instanceof ViewGroup) {
                                     ViewGroup vg = (ViewGroup) child;
                                     if (vg.getChildCount() > 0) {
@@ -2428,8 +2455,10 @@ public class MainActivity extends Activity {
                                         content.getLocationOnScreen(cLoc);
                                         if (touchStartX > cLoc[0] + content.getWidth() + dp(12)) {
                                             touchDownOnAppRow = false;
-                                            swipedRowPos = -1;
-                                            swipedRowView = null;
+                                            if (!hasClearableNotification(row.app)) {
+                                                swipedRowPos = -1;
+                                                swipedRowView = null;
+                                            }
                                         }
                                     }
                                 }
@@ -2442,17 +2471,18 @@ public class MainActivity extends Activity {
             return super.dispatchTouchEvent(ev);
         } else if (swipedRowPos >= 0) {
             StreamRow swipedRow = swipedRowPos < streamRows.size() ? streamRows.get(swipedRowPos) : null;
-            // 1. 右滑统一触发 Pop-up（同时支持应用行与文件夹行）
-            if (!(rowSwiping && !rightRowSwiping) && handleItemSwipeRight(swipedRowView, swipedRow, ev)) {
+            // 1. 右滑统一触发 Pop-up（仅从应用/文件夹实际内容区起手时响应，避免空白区误触）
+            if (touchDownOnAppRow && !(rowSwiping && !rightRowSwiping)
+                    && handleItemSwipeRight(swipedRowView, swipedRow, ev)) {
                 return true;
             }
-            // 2. 安全化左滑：仅当目标应用存在可清除未读通知时才清除通知，绝不误删常用
+            // 2. 安全化左滑：支持从有未读通知的应用行任意水平位置左滑，一键全量清除该应用所有可清除通知
             AppEntry targetApp = (swipedRow != null) ? swipedRow.app : null;
             boolean canLeftClear = targetApp != null && targetApp != virtualSettingsApp && hasClearableNotification(targetApp);
             float dx = ev.getRawX() - touchStartX;
             float dy = ev.getRawY() - touchStartY;
             if (!rowSwiping && canLeftClear && action == MotionEvent.ACTION_MOVE
-                    && -dx > dp(20) && -dx > Math.abs(dy) * 2.0f) {
+                    && -dx > dp(14) && -dx > Math.abs(dy) * 1.45f) {
                 rowSwiping = true;
                 leftSwipeThresholdTicked = false;
                 if (streamListView != null) streamListView.requestDisallowInterceptTouchEvent(true);
@@ -2467,11 +2497,11 @@ public class MainActivity extends Activity {
                     if (swipedRowView != null) {
                         float clamped = Math.max(-dp(90), Math.min(0f, dx)) * 0.56f;
                         swipedRowView.setTranslationX(clamped);
-                        if (!leftSwipeThresholdTicked && dx < -dp(56)) {
+                        if (!leftSwipeThresholdTicked && dx < -dp(44)) {
                             leftSwipeThresholdTicked = true;
                             swipedRowView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK,
                                     HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
-                        } else if (leftSwipeThresholdTicked && dx > -dp(46)) {
+                        } else if (leftSwipeThresholdTicked && dx > -dp(36)) {
                             leftSwipeThresholdTicked = false;
                         }
                     }
@@ -2479,7 +2509,7 @@ public class MainActivity extends Activity {
                     if (swipedRowView != null) {
                         swipedRowView.animate().translationX(0f).setDuration(190).withLayer().start();
                     }
-                    if (action == MotionEvent.ACTION_UP && targetApp != null && dx < -dp(56)) {
+                    if (action == MotionEvent.ACTION_UP && targetApp != null && dx < -dp(44)) {
                         getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                         String pkg = targetApp.component.getPackageName();
                         int cleared = NotificationHubService.cancelAllForPackage(pkg);
@@ -2601,7 +2631,10 @@ public class MainActivity extends Activity {
             if (searchActive || !prefs.getBoolean(K_DOUBLE_TAP_LOCK, true)) return false;
             if (touchDownOnAppRow || touchDownInHeader || touchDownOnCoin || touchDownInBottomNav) return false;
             int w = getWindow().getDecorView().getWidth();
-            if (e.getRawX() > w - dp(44) || e.getRawX() < dp(20)) return false;
+            boolean leftHand = prefs.getBoolean(K_COIN_LEFT, false);
+            int leftGuard = leftHand ? dp(44) : dp(26);
+            int rightGuard = leftHand ? dp(26) : dp(44);
+            if (e.getRawX() > w - rightGuard || e.getRawX() < leftGuard) return false;
             long now = SystemClock.uptimeMillis();
             if (now - lastDoubleTapLock < 2000) return true;
             lastDoubleTapLock = now;
@@ -2614,7 +2647,10 @@ public class MainActivity extends Activity {
             if (e1 == null || e2 == null || touchDownOnCoin || touchDownInBottomNav) return false;
             int w = getWindow().getDecorView().getWidth();
             int h = getWindow().getDecorView().getHeight();
-            if (isWaveScrubbing || e1.getRawX() > w - dp(46) || e1.getRawX() < dp(20)) return false;
+            boolean leftHand = prefs.getBoolean(K_COIN_LEFT, false);
+            int leftGuard = leftHand ? dp(46) : dp(26);
+            int rightGuard = leftHand ? dp(26) : dp(46);
+            if (isWaveScrubbing || e1.getRawX() > w - rightGuard || e1.getRawX() < leftGuard) return false;
             if (h > 0 && e1.getRawY() > h - currentNavBottomPx - dp(24)) return false;
 
             float dy = e2.getY() - e1.getY();
@@ -3013,18 +3049,13 @@ public class MainActivity extends Activity {
         }
         availableLetters.add('★');
 
-        String syms;
-        if (prefs.getBoolean(K_WAVE_ADAPTIVE_ALPHA, true)) {
-            StringBuilder sb = new StringBuilder();
-            sb.append('★');
-            for (int i = 1; i < WAVE_SYMBOLS.length(); i++) {
-                char c = WAVE_SYMBOLS.charAt(i);
-                if (availableLetters.contains(c)) sb.append(c);
-            }
-            syms = sb.length() > 1 ? sb.toString() : WAVE_SYMBOLS;
-        } else {
-            syms = WAVE_SYMBOLS;
+        StringBuilder sb = new StringBuilder();
+        sb.append('★');
+        for (int i = 1; i < WAVE_SYMBOLS.length(); i++) {
+            char c = WAVE_SYMBOLS.charAt(i);
+            if (availableLetters.contains(c)) sb.append(c);
         }
+        String syms = sb.length() > 1 ? sb.toString() : WAVE_SYMBOLS;
 
         Set<Character> availCopy = new HashSet<>(availableLetters);
         Map<Character, String> previewCopy = new HashMap<>(letterTopPreview);
@@ -3036,14 +3067,14 @@ public class MainActivity extends Activity {
             leftGhostWaveBar.setSymbols(syms);
             leftGhostWaveBar.setAvailableData(availCopy, previewCopy);
         }
+        applyWaveRailsGeometry();
     }
 
     private List<AppEntry> computeSurfacedUnreadApps(Set<String> hiddenSet, Map<String, AppEntry> byKey,
                                                      Set<String> homeKeys, Set<String> homePkgs) {
         int notifMode = prefsStore != null
                 ? prefsStore.getNotifDisplayMode() : NotificationDisplayPolicy.MODE_BADGE_ONLY;
-        if (!NotificationDisplayPolicy.shouldSurfaceUnreadApp(
-                notifMode, prefs.getBoolean(K_SURFACE_UNREAD_HOME, true))) {
+        if (!NotificationDisplayPolicy.shouldSurfaceUnreadApp(notifMode, true)) {
             return Collections.emptyList();
         }
         List<String> notifPkgs = NotificationHubService.getNotifiedPackagesOrderedByTime();
@@ -4309,9 +4340,12 @@ public class MainActivity extends Activity {
                 throw new IllegalStateException("launch failed for " + app.idKey);
             }
 
-            // 2. 启动记录放入后台线程计算，主线程 0 负载
+            // 2. 启动记录与自动消除该应用系统未读通知均在后台线程执行，主线程 0 负载
             final AppEntry launchedApp = app;
             AppExecutors.getInstance().diskIO().execute(() -> recordAppLaunch(launchedApp));
+            if (app.component != null) {
+                NotificationHubService.cancelAllForPackageAsync(app.component.getPackageName());
+            }
 
             hideSoftKeyboard();
             uiHandler.postDelayed(() -> {
@@ -4484,6 +4518,26 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void showBackupRestoreDialog() {
+        String[] opts = {"导出配置备份（JSON）", "导入配置备份（还原布局）"};
+        showSingleChoiceDialog("配置备份与还原", opts, -1, idx -> {
+            if (idx == 0) {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/json")
+                        .putExtra(Intent.EXTRA_TITLE, "niagara-local-backup.json");
+                try { startActivityForResult(i, REQ_EXPORT_JSON); }
+                catch (Throwable t) { Toast.makeText(MainActivity.this, "无法打开文件保存界面", Toast.LENGTH_SHORT).show(); }
+            } else {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*");
+                try { startActivityForResult(i, REQ_IMPORT_JSON); }
+                catch (Throwable t) { Toast.makeText(MainActivity.this, "无法打开文件选择界面", Toast.LENGTH_SHORT).show(); }
+            }
+        });
+    }
+
     private void openControlCenterSheet() {
         if (currentSheetDialog != null && currentSheetDialog.isShowing()) {
             currentSheetDialog.dismiss();
@@ -4500,14 +4554,6 @@ public class MainActivity extends Activity {
             @Override public String getCurrentIconShapeName() {
                 int idx = prefsStore.getIconShape(ICON_SHAPES.length);
                 return ICON_SHAPES[idx].split(" · ")[0];
-            }
-            @Override public String getCurrentIconPackName() {
-                String pkg = prefsStore.getIconPackPkg();
-                if (pkg == null || pkg.isEmpty()) return "系统默认";
-                for (IconPackManager.PackInfo p : IconPackManager.discoverIconPacks(MainActivity.this)) {
-                    if (pkg.equals(p.packageName)) return p.label;
-                }
-                return pkg;
             }
             @Override public String getCurrentFontName() {
                 int idx = Math.max(0, Math.min(FONT_NAMES.length - 1, prefs.getInt(K_FONT_IDX, 1)));
@@ -4526,11 +4572,13 @@ public class MainActivity extends Activity {
                         prefs.getInt(K_CLOCK_STYLE, NiagaraHeaderView.CLOCK_CLASSIC)));
                 return NiagaraHeaderView.CLOCK_STYLE_NAMES[idx].split(" · ")[0];
             }
-            @Override public String getCurrentSearchEngineName() {
-                return MainActivity.this.getCurrentSearchEngineName();
+            @Override public String getCurrentStatusBarModeName() {
+                return HeroStatusBarView.STATUS_MODE_NAMES[resolveStatusBarMode()].split("（")[0];
             }
-            @Override public int getPinnedWidgetCount() {
-                return widgetHelper != null ? widgetHelper.getPinnedWidgets(prefs).size() : 0;
+            @Override public String getCurrentNotifModeName() {
+                int mode = prefsStore != null
+                        ? prefsStore.getNotifDisplayMode() : NotificationDisplayPolicy.MODE_BADGE_ONLY;
+                return NotificationDisplayPolicy.MODE_SHORT_NAMES[NotificationDisplayPolicy.clampMode(mode)];
             }
             @Override public void showDeviceStatus() { showDeviceStatusDialog(); }
             @Override public void showPickFavorites() { showPickFavoritesDialog(); }
@@ -4541,19 +4589,6 @@ public class MainActivity extends Activity {
                 try { startActivityForResult(pick, REQ_PICK_WALL); }
                 catch (Throwable t) { Toast.makeText(MainActivity.this, "无法打开相册", Toast.LENGTH_SHORT).show(); }
             }
-            @Override public void onDimPercentChanged(int pct, boolean commit) {
-                if (commit) prefs.edit().putInt(K_DIM_PCT, pct).apply();
-                if (backdropView != null) backdropView.updateDimPercent(pct);
-            }
-            @Override public void onWallLockOnlyChanged(boolean lockOnly) {
-                prefs.edit().putBoolean("wall_lock_only_v1", lockOnly).apply();
-                int styleIdx = Math.max(0, Math.min(5, prefs.getInt(K_WALL_STYLE_IDX, prefs.getInt(K_THEME_IDX, 0))));
-                applyWallpaperAndThemePreset(styleIdx);
-            }
-            @Override public void onFlowAnimChanged(boolean on) {
-                prefs.edit().putBoolean(K_FLOW_ANIM, on).apply();
-                if (backdropView != null) backdropView.updateAnimateFlow(on);
-            }
             @Override public void showIconShapePicker() {
                 final int curShape = prefsStore.getIconShape(ICON_SHAPES.length);
                 showSingleChoiceDialog("选择图标造型", ICON_SHAPES, curShape, idx -> {
@@ -4562,33 +4597,6 @@ public class MainActivity extends Activity {
                     loadInstalledAppsAsync();
                 });
             }
-            @Override public void showIconPackPicker() { showIconPackPickerDialog(); }
-            @Override public void onShowIconsChanged(boolean on) {
-                prefsStore.setShowIcons(on);
-                if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
-            }
-            @Override public void onOneHandGravityChanged(boolean on) {
-                prefs.edit().putBoolean(K_ONE_HAND_GRAVITY, on).apply();
-                applyOneHandedListPadding();
-            }
-            @Override public void onSurfaceUnreadHomeChanged(boolean on) {
-                prefs.edit().putBoolean(K_SURFACE_UNREAD_HOME, on).apply();
-                rebuildStreamRows();
-            }
-            @Override public void onShowMediaChanged(boolean on) {
-                prefs.edit().putBoolean(K_SHOW_MEDIA, on).apply();
-                bindActiveMediaSessionAsync();
-            }
-            @Override public void onShowAgendaChanged(boolean on) {
-                prefs.edit().putBoolean(K_SHOW_AGENDA, on).apply();
-                if (on && checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, REQ_CAL_PERM);
-                } else {
-                    refreshCalendarAgenda();
-                }
-            }
-            @Override public void openWidgetManager() { showWidgetManagerDialog(); }
-            @Override public void showCoinActionPicker() { showCoinActionPickerDialog(); }
             @Override public void showFontPicker() {
                 final int curFont = prefs.getInt(K_FONT_IDX, 1);
                 showSingleChoiceDialog("选择字体风格", FONT_NAMES, curFont, idx -> {
@@ -4596,29 +4604,12 @@ public class MainActivity extends Activity {
                     recreate();
                 });
             }
-            @Override public void onTextScaleChanged(float scale, boolean commit) {
-                textScale = scale;
-                if (commit) prefs.edit().putFloat(K_TEXT_SCALE, scale).apply();
-                if (niagaraHeaderView != null) niagaraHeaderView.applyTextScale(scale);
-                if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
-                applyOneHandedListPadding();
-            }
-            @Override public void onUse24HChanged(boolean use24h) {
-                prefs.edit().putBoolean(K_USE_24H, use24h).apply();
-                if (niagaraHeaderView != null) niagaraHeaderView.setUse24Hour(use24h);
-            }
-            @Override public void showClockStylePicker() {
-                showClockStylePickerDialog();
-            }
-            @Override public String getCurrentStatusBarModeName() {
-                return HeroStatusBarView.STATUS_MODE_NAMES[resolveStatusBarMode()].split("（")[0];
-            }
-            @Override public void showStatusBarModePicker() {
-                showStatusBarModePickerDialog();
-            }
-            @Override public void onFavCardsChanged(boolean on) {
-                prefsStore.setFavCards(on);
-                if (streamAdapter != null) streamAdapter.notifyDataSetChanged();
+            @Override public void showClockStylePicker() { showClockStylePickerDialog(); }
+            @Override public void showStatusBarModePicker() { showStatusBarModePickerDialog(); }
+            @Override public void showNotifModePicker() { showNotifModePickerDialog(); }
+            @Override public void onShowMediaChanged(boolean on) {
+                prefs.edit().putBoolean(K_SHOW_MEDIA, on).apply();
+                bindActiveMediaSessionAsync();
             }
             @Override public void showDensityPicker() {
                 final int curDensity = prefsStore.getRowDensity();
@@ -4631,70 +4622,27 @@ public class MainActivity extends Activity {
             @Override public void onPullDownSearchChanged(boolean on) {
                 prefs.edit().putBoolean(K_PULL_DOWN_SEARCH, on).apply();
             }
-            @Override public void onWaveIdleDotsChanged(boolean dots) {
-                prefs.edit().putBoolean(K_WAVE_IDLE_DOTS, dots).apply();
-                if (rightWaveBar != null) rightWaveBar.setIdleDotsMode(dots);
-                if (leftGhostWaveBar != null) leftGhostWaveBar.setIdleDotsMode(dots);
-            }
-            @Override public void onWaveAdaptiveAlphaChanged(boolean adaptive) {
-                prefs.edit().putBoolean(K_WAVE_ADAPTIVE_ALPHA, adaptive).apply();
-                syncWaveBarSymbolsAndData(prefsStore.getHiddenSet());
-            }
-            @Override public void showSearchEnginePicker() {
-                showSearchEnginePickerDialog();
-            }
-            @Override public void onCoinLeftChanged(boolean left) {
-                prefs.edit().putBoolean(K_COIN_LEFT, left).apply();
+            @Override public void onLeftHandModeChanged(boolean leftHand) {
+                prefs.edit().putBoolean(K_COIN_LEFT, leftHand).apply();
                 if (coinButton != null) {
                     FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) coinButton.getLayoutParams();
-                    lp.gravity = Gravity.BOTTOM | (left ? Gravity.START : Gravity.END);
-                    lp.leftMargin = left ? dp(22) : 0;
-                    lp.rightMargin = left ? 0 : dp(18);
+                    lp.gravity = Gravity.BOTTOM | (leftHand ? Gravity.START : Gravity.END);
+                    lp.leftMargin = leftHand ? dp(22) : 0;
+                    lp.rightMargin = leftHand ? 0 : dp(18);
                     coinButton.setLayoutParams(lp);
                 }
+                if (rightWaveBar != null) rightWaveBar.setSilentAtRest(leftHand);
+                if (leftGhostWaveBar != null) leftGhostWaveBar.setSilentAtRest(!leftHand);
+                applyOneHandedListPadding();
             }
-            @Override public void onPullLaunchChanged(boolean on) {
-                prefs.edit().putBoolean(K_PULL_LAUNCH, on).apply();
-                if (rightWaveBar != null) rightWaveBar.setPullLaunchEnabled(on);
-                if (leftGhostWaveBar != null) leftGhostWaveBar.setPullLaunchEnabled(on);
-            }
+            @Override public void showCoinActionPicker() { showCoinActionPickerDialog(); }
             @Override public void onDoubleTapLockChanged(boolean on) {
                 prefs.edit().putBoolean(K_DOUBLE_TAP_LOCK, on).apply();
-            }
-            @Override public String getCurrentNotifModeName() {
-                int mode = prefsStore != null
-                        ? prefsStore.getNotifDisplayMode() : NotificationDisplayPolicy.MODE_BADGE_ONLY;
-                return NotificationDisplayPolicy.MODE_SHORT_NAMES[NotificationDisplayPolicy.clampMode(mode)];
-            }
-            @Override public void showNotifModePicker() {
-                showNotifModePickerDialog();
-            }
-            @Override public void onKeepAliveChanged(boolean on) {
-                prefs.edit().putBoolean(K_KEEP_ALIVE, on).apply();
-                if (on) KeepAliveService.startServiceSafely(MainActivity.this);
-                else KeepAliveService.stopServiceSafely(MainActivity.this);
-            }
-            @Override public void onBiometricHideChanged(boolean on) {
-                prefs.edit().putBoolean(K_BIOMETRIC_HIDE, on).apply();
             }
             @Override public void openStickyNoteEditor() { promptEditStickyNote(); }
             @Override public void openCreateFolder() { promptCreateFolder(null); }
             @Override public void openHiddenApps() { authenticateThen(MainActivity.this::showHiddenAppsDialog); }
-            @Override public void exportBackup() {
-                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("application/json")
-                        .putExtra(Intent.EXTRA_TITLE, "niagara-local-backup.json");
-                try { startActivityForResult(i, REQ_EXPORT_JSON); }
-                catch (Throwable t) { Toast.makeText(MainActivity.this, "无法打开文件保存界面", Toast.LENGTH_SHORT).show(); }
-            }
-            @Override public void importBackup() {
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("*/*");
-                try { startActivityForResult(i, REQ_IMPORT_JSON); }
-                catch (Throwable t) { Toast.makeText(MainActivity.this, "无法打开文件选择界面", Toast.LENGTH_SHORT).show(); }
-            }
+            @Override public void openBackupRestoreDialog() { showBackupRestoreDialog(); }
             @Override public void openHomeSettings() {
                 startIntentSafely(new Intent(Settings.ACTION_HOME_SETTINGS));
             }
@@ -4713,13 +4661,6 @@ public class MainActivity extends Activity {
                 }
                 startIntentSafely(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.parse("package:" + getPackageName())));
-            }
-            @Override public void openUsageAccessSettings() {
-                Intent direct = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS,
-                        Uri.parse("package:" + getPackageName()));
-                if (!startIntentSilently(direct)) {
-                    startIntentSafely(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
-                }
             }
             @Override public void openAccessibilitySettings() {
                 String cn = new ComponentName(MainActivity.this, GestureLockService.class).flattenToString();

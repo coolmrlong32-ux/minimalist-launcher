@@ -393,7 +393,7 @@ final class LauncherPrefsStore {
     static String encodeBackupJson(Map<String, ?> allPrefs) throws Exception {
         JSONObject root = new JSONObject();
         root.put("launcher", "NiagaraLocal");
-        root.put("version", 322);
+        root.put("version", 323);
         JSONObject pObj = new JSONObject();
         if (allPrefs != null) {
             for (Map.Entry<String, ?> entry : allPrefs.entrySet()) {
