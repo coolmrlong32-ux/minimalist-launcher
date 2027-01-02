@@ -260,7 +260,7 @@ final class IconPackManager {
     }
 
     /**
-     * 生成原生 Niagara Dots 风格极简圆点图标：提取应用主色调生成柔润发光圆点。
+     * 生成晶莹立体 Niagara Dots 极简色珠图标：鲜活品牌色提取 + 柔和体积渐变 + 精致高光与底晕。
      */
     static Drawable createNiagaraDotIcon(Context ctx, Drawable rawIcon, int size, int accentFallback) {
         int domColor = extractDominantColor(rawIcon, accentFallback);
@@ -268,17 +268,30 @@ final class IconPackManager {
         Canvas cv = new Canvas(bmp);
         float cx = size * 0.5f, cy = size * 0.5f;
 
+        // 外围极克制柔光晕
         Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
-        halo.setColor((domColor & 0x00FFFFFF) | 0x30000000);
-        cv.drawCircle(cx, cy, size * 0.30f, halo);
+        halo.setShader(new android.graphics.RadialGradient(
+                cx, cy, size * 0.36f,
+                new int[]{AuroraTheme.withAlpha(domColor, 0x3A), AuroraTheme.withAlpha(domColor, 0x00)},
+                new float[]{0.45f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
+        cv.drawCircle(cx, cy, size * 0.36f, halo);
 
+        // 晶莹渐变核心色珠
+        int lightCore = AuroraTheme.blendColors(domColor, 0xFFFFFFFF, 0.32f);
+        int deepRim = AuroraTheme.blendColors(domColor, 0xFF0A0E17, 0.24f);
         Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
-        dot.setColor(0xFF000000 | domColor);
-        cv.drawCircle(cx, cy, size * 0.21f, dot);
+        dot.setShader(new android.graphics.RadialGradient(
+                cx - size * 0.06f, cy - size * 0.07f, size * 0.28f,
+                new int[]{lightCore, 0xFF000000 | domColor, deepRim},
+                new float[]{0f, 0.62f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
+        cv.drawCircle(cx, cy, size * 0.235f, dot);
 
+        // 精致左上月牙高光
         Paint highlight = new Paint(Paint.ANTI_ALIAS_FLAG);
-        highlight.setColor(0x45FFFFFF);
-        cv.drawCircle(cx - size * 0.055f, cy - size * 0.055f, size * 0.06f, highlight);
+        highlight.setColor(0x5EFFFFFF);
+        cv.drawCircle(cx - size * 0.065f, cy - size * 0.070f, size * 0.052f, highlight);
 
         return new BitmapDrawable(ctx.getResources(), bmp);
     }
@@ -286,66 +299,55 @@ final class IconPackManager {
     private static int extractDominantColor(Drawable d, int fallback) {
         if (d == null) return fallback;
         try {
-            int s = 24;
+            int s = 32;
             Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
             Canvas cv = new Canvas(bmp);
             if (d instanceof AdaptiveIconDrawable) {
                 AdaptiveIconDrawable ad = (AdaptiveIconDrawable) d;
-                Drawable fg = ad.getForeground();
+                int inset = Math.round(s * 0.25f);
+                Rect b = new Rect(-inset, -inset, s + inset, s + inset);
                 Drawable bg = ad.getBackground();
-                if (bg != null) { bg.setBounds(0, 0, s, s); bg.draw(cv); }
-                if (fg != null) { fg.setBounds(0, 0, s, s); fg.draw(cv); }
+                Drawable fg = ad.getForeground();
+                if (bg != null) { bg.setBounds(b); bg.draw(cv); }
+                if (fg != null) { fg.setBounds(b); fg.draw(cv); }
             } else {
                 d.setBounds(0, 0, s, s);
                 d.draw(cv);
             }
-            long rSum = 0, gSum = 0, bSum = 0;
-            int cnt = 0;
-            float[] hsv = new float[3];
-            for (int y = 4; y < s - 4; y += 2) {
-                for (int x = 4; x < s - 4; x += 2) {
-                    int px = bmp.getPixel(x, y);
-                    if (Color.alpha(px) < 180) continue;
-                    Color.colorToHSV(px, hsv);
-                    if (hsv[1] > 0.22f && hsv[2] > 0.2f) {
-                        rSum += Color.red(px);
-                        gSum += Color.green(px);
-                        bSum += Color.blue(px);
-                        cnt++;
-                    }
-                }
-            }
+            int[] pixels = new int[s * s];
+            bmp.getPixels(pixels, 0, s, 0, 0, s, s);
             bmp.recycle();
-            if (cnt > 0) {
-                return Color.rgb((int) (rSum / cnt), (int) (gSum / cnt), (int) (bSum / cnt));
-            }
+            IconContentAnalyzer.Metrics m = IconContentAnalyzer.analyze(pixels, s, s, fallback);
+            return m.dominantColor;
         } catch (Throwable ignored) {}
         return fallback;
     }
 
     /**
-     * 生成原生风格 2x2 文件夹聚合图标（最多展示前 4 个子应用微缩图标）。
+     * 生成图 5 风格液态玻璃 2x2 文件夹聚合图标（G2 连续超椭圆半透明磨砂底板 + 方向性玻璃亮边 + 高清子图标）。
      */
     static Drawable createFolderIcon(Context ctx, List<Drawable> icons, int size, AuroraTheme theme) {
         Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas cv = new Canvas(bmp);
 
-        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bg.setColor(theme.isLight ? 0x99FFFFFF : 0x36FFFFFF);
-        RectF r = new RectF(size * 0.04f, size * 0.04f, size * 0.96f, size * 0.96f);
-        float cr = size * 0.28f;
-        cv.drawRoundRect(r, cr, cr, bg);
+        float pad = size * 0.02f;
+        float inner = size - pad * 2f;
+        android.graphics.Path outerPath = new android.graphics.Path();
+        IconShaper.buildContinuousSquirclePath(outerPath, pad, inner, 0.305f, 0.240f);
 
-        Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-        stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(Math.max(1.2f, size * 0.025f));
-        stroke.setColor(theme.isLight ? 0x44141824 : 0x44FFFFFF);
-        cv.drawRoundRect(r, cr, cr, stroke);
+        // 柔和通透磨砂渐变玻璃底
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int topFill = theme.isLight ? 0x9EFFFFFF : 0x3EFFFFFF;
+        int botFill = theme.isLight ? 0x6EFFFFFF : 0x22FFFFFF;
+        bg.setShader(new android.graphics.LinearGradient(
+                0f, 0f, size, size,
+                topFill, botFill, android.graphics.Shader.TileMode.CLAMP));
+        cv.drawPath(outerPath, bg);
 
         int count = icons == null ? 0 : Math.min(4, icons.size());
         if (count > 0) {
-            int cell = Math.round(size * 0.30f);
-            int gap = Math.round(size * 0.08f);
+            int cell = Math.round(size * 0.32f);
+            int gap = Math.round(size * 0.07f);
             int start = (size - cell * 2 - gap) / 2;
             for (int i = 0; i < count; i++) {
                 Drawable d = icons.get(i);
@@ -362,6 +364,23 @@ final class IconPackManager {
             dot.setColor(theme.accent);
             cv.drawCircle(size * 0.5f, size * 0.5f, size * 0.14f, dot);
         }
+
+        // 方向性液态玻璃亮边（左上通透亮高光 → 右下细腻折光）
+        float rimPad = pad + Math.max(0.8f, size * 0.010f);
+        android.graphics.Path rimPath = new android.graphics.Path();
+        IconShaper.buildContinuousSquirclePath(rimPath, rimPad, size - rimPad * 2f, 0.305f, 0.240f);
+        Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(Math.max(1.2f, size * 0.018f));
+        stroke.setShader(new android.graphics.LinearGradient(
+                0f, 0f, size, size,
+                new int[]{theme.isLight ? 0xD8FFFFFF : 0x99FFFFFF,
+                          theme.isLight ? 0x44FFFFFF : 0x26FFFFFF,
+                          theme.isLight ? 0x88FFFFFF : 0x5EFFFFFF},
+                new float[]{0f, 0.52f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
+        cv.drawPath(rimPath, stroke);
+
         return new BitmapDrawable(ctx.getResources(), bmp);
     }
 }

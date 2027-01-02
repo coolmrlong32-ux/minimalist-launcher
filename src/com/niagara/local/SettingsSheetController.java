@@ -133,7 +133,7 @@ final class SettingsSheetController {
 
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        String verName = "3.2.3";
+        String verName = "3.2.4";
         try {
             String vn = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             if (vn != null && !vn.isEmpty()) verName = vn;
@@ -339,7 +339,7 @@ final class SettingsSheetController {
         });
 
         addDivider(ctx, theme, dp, gAppearance);
-        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_CLOCK, "时钟排版风格", "经典纤巧 / 现代圆润 / 极简居中",
+        addActionRow(ctx, tf, host, theme, dp, gAppearance, VectorGlyphView.IC_CLOCK, "时钟排版风格", "杂志衬线居中 / 锁屏无冒号 / 经典 / 粗体",
                 host.getCurrentClockStyleName(), () -> {
             dlg.dismiss();
             host.showClockStylePicker();

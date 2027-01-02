@@ -31,6 +31,7 @@ final class AuroraTheme {
     int presetIdx = 0;
     int glassTopTint;
     int glassBotTint;
+    boolean lowerBackdropDark = false;
 
     AuroraTheme(String name,
                 int baseBg, int textPrimary, int textSecondary,
@@ -152,6 +153,22 @@ final class AuroraTheme {
         )
     };
 
+    /** 纯 JVM 可测：判断指定自然壁纸预设在当前昼夜时段是否属于浅色天空场景（避免日落深蓝天误配黑字）。 */
+    static boolean isPresetSceneBright(int presetIdx, int solarPhase) {
+        if (solarPhase == WeatherSyncEngine.SOLAR_NIGHT) return false;
+        if (solarPhase == WeatherSyncEngine.SOLAR_SUNSET && presetIdx >= 0 && presetIdx <= 3) return false;
+        if (solarPhase == WeatherSyncEngine.SOLAR_SUNRISE && presetIdx == 3) return false;
+        return true;
+    }
+
+    /** 纯 JVM 可测：判断壁纸下半屏（拇指波浪导轨与底部应用区）是否偏暗（如山岚叠翠白昼深绿山谷）。 */
+    static boolean isLowerSceneDark(int presetIdx, int solarPhase) {
+        if (!isPresetSceneBright(presetIdx, solarPhase)) return true;
+        if (presetIdx == 0 || presetIdx == 4) return true;
+        if (presetIdx == 2 && solarPhase == WeatherSyncEngine.SOLAR_SUNRISE) return true;
+        return false;
+    }
+
     static int resolveSolarPhase(Context ctx) {
         int uiNight = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         if (uiNight == Configuration.UI_MODE_NIGHT_YES) return WeatherSyncEngine.SOLAR_NIGHT;
@@ -165,11 +182,14 @@ final class AuroraTheme {
         boolean sysNight = (solarPhase == WeatherSyncEngine.SOLAR_NIGHT);
 
         if (base.followDayNight && !base.useSystemWallpaper) {
+            boolean sceneBright = isPresetSceneBright(idx, solarPhase);
             int bg = sysNight ? base.nightBaseBg : base.baseBg;
             if (solarPhase == WeatherSyncEngine.SOLAR_SUNRISE || solarPhase == WeatherSyncEngine.SOLAR_SUNSET) {
-                bg = blendColors(bg, 0xFFF4DEC4, 0.28f);
+                bg = sceneBright
+                        ? blendColors(bg, 0xFFF4DEC4, 0.28f)
+                        : (idx == 0 ? 0xFF3E495C : (idx == 2 ? 0xFF4A3740 : base.nightBaseBg));
             }
-            boolean bright = isColorBright(bg);
+            boolean bright = sceneBright && isColorBright(bg);
             if (bright) {
                 AuroraTheme t = new AuroraTheme(
                     base.name + (solarPhase == WeatherSyncEngine.SOLAR_SUNRISE ? "（日出）"
@@ -181,24 +201,32 @@ final class AuroraTheme {
                     base.nightBaseBg, base.nightAccent, base.nightAccentBubble, base.nightOrbs
                 );
                 t.presetIdx = idx;
+                t.lowerBackdropDark = isLowerSceneDark(idx, solarPhase);
                 t.glassTopTint = (base.auroraOrbs != null && base.auroraOrbs.length > 1)
                         ? blendColors(base.auroraOrbs[0], base.auroraOrbs[1], 0.4f) : bg;
                 t.glassBotTint = (base.auroraOrbs != null && base.auroraOrbs.length > 3)
                         ? blendColors(base.auroraOrbs[2], base.auroraOrbs[3], 0.5f) : bg;
                 return t;
             } else {
+                boolean isTwilight = (solarPhase == WeatherSyncEngine.SOLAR_SUNSET || solarPhase == WeatherSyncEngine.SOLAR_SUNRISE);
                 int[] activeOrbs = sysNight ? base.nightOrbs : base.auroraOrbs;
+                int primaryTxt = isTwilight ? 0xFFF5F2EE : 0xFFF8FAFC;
+                int secondaryTxt = isTwilight ? 0xCCE8E2DC : 0xB8CBD5E1;
+                int accentCol = isTwilight && idx == 0 ? 0xFFF0C49B : (sysNight ? base.nightAccent : base.nightAccent);
+                int bubbleCol = isTwilight && idx == 0 ? 0xFFD08D63 : base.nightAccentBubble;
+                String suffix = sysNight ? "（暗夜）" : (solarPhase == WeatherSyncEngine.SOLAR_SUNSET ? "（暮色）" : "（晨曦）");
                 AuroraTheme t = new AuroraTheme(
-                    base.name + (sysNight ? "（暗夜）" : "（深邃）"),
-                    bg, 0xFFF8FAFC, 0xB8CBD5E1,
-                    sysNight ? base.nightAccent : base.accent,
-                    sysNight ? base.nightAccentBubble : base.accentBubble,
-                    0x22FFFFFF, 0x2EFFFFFF,
+                    base.name + suffix,
+                    bg, primaryTxt, secondaryTxt,
+                    accentCol, bubbleCol,
+                    isTwilight ? 0x26FFFFFF : 0x22FFFFFF,
+                    isTwilight ? 0x38FFFFFF : 0x2EFFFFFF,
                     false, false, true,
                     activeOrbs,
                     base.nightBaseBg, base.nightAccent, base.nightAccentBubble, base.nightOrbs
                 );
                 t.presetIdx = idx;
+                t.lowerBackdropDark = true;
                 t.glassTopTint = (activeOrbs != null && activeOrbs.length > 1)
                         ? blendColors(activeOrbs[0], activeOrbs[1], 0.45f) : bg;
                 t.glassBotTint = (activeOrbs != null && activeOrbs.length > 3)
@@ -235,10 +263,12 @@ final class AuroraTheme {
             t.presetIdx = idx;
             t.glassTopTint = AuroraBackdropView.getWallpaperTopColor(ctx, t.baseBg);
             t.glassBotTint = AuroraBackdropView.getWallpaperBottomColor(ctx, t.baseBg);
+            t.lowerBackdropDark = !wallBright || !isColorBright(t.glassBotTint);
             return t;
         }
 
         base.presetIdx = idx;
+        base.lowerBackdropDark = !base.isLight;
         return base;
     }
 

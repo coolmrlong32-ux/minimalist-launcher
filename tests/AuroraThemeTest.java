@@ -5,8 +5,32 @@ public final class AuroraThemeTest {
     public static void run() {
         testBrightnessAndBlending();
         testPaletteOrbCheckContrast();
+        testSolarSceneBrightnessAndLowerDark();
         testIconShaperSignatureStability();
         System.out.println("[PASS] AuroraThemeTest");
+    }
+
+    private static void testSolarSceneBrightnessAndLowerDark() {
+        // 图 5 同款山岚叠翠等 0..3 预设在日落暮色下天空深沉，必须判为暗景（启用浅色时钟与文字）
+        for (int p = 0; p <= 3; p++) {
+            assertTrue(!AuroraTheme.isPresetSceneBright(p, WeatherSyncEngine.SOLAR_SUNSET),
+                    "sunset preset " + p + " must use dark-scene light typography");
+            assertTrue(AuroraTheme.isLowerSceneDark(p, WeatherSyncEngine.SOLAR_SUNSET),
+                    "sunset preset " + p + " has dark lower backdrop");
+        }
+        // 宣纸墨韵(4)与纯色柔光(5)在日落仍为暖亮纸面
+        assertTrue(AuroraTheme.isPresetSceneBright(4, WeatherSyncEngine.SOLAR_SUNSET), "paper sunset stays bright");
+        assertTrue(AuroraTheme.isPresetSceneBright(5, WeatherSyncEngine.SOLAR_SUNSET), "solid sunset stays bright");
+
+        // 山岚叠翠(0)在白昼顶部为浅薄荷天空（亮景），但下半屏为深绿山峦（lowerDark=true）
+        assertTrue(AuroraTheme.isPresetSceneBright(0, WeatherSyncEngine.SOLAR_DAY), "mountain daylight sky is bright");
+        assertTrue(AuroraTheme.isLowerSceneDark(0, WeatherSyncEngine.SOLAR_DAY), "mountain daylight lower ridges are dark");
+
+        // 夜间恒为暗景
+        for (int p = 0; p < 6; p++) {
+            assertTrue(!AuroraTheme.isPresetSceneBright(p, WeatherSyncEngine.SOLAR_NIGHT),
+                    "night preset " + p + " must be dark");
+        }
     }
 
     private static void testBrightnessAndBlending() {

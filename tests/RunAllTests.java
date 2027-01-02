@@ -1,6 +1,7 @@
 import com.niagara.local.AppSearchEngineTest;
 import com.niagara.local.AuroraThemeTest;
 import com.niagara.local.ColorOsBackgroundPolicyTest;
+import com.niagara.local.IconContentAnalyzerTest;
 import com.niagara.local.LunarStatusEngineTest;
 import com.niagara.local.NotificationDisplayPolicyTest;
 import com.niagara.local.PinyinEngineTest;
@@ -14,6 +15,7 @@ public final class RunAllTests {
         ColorOsBackgroundPolicyTest.run();
         NotificationDisplayPolicyTest.run();
         WaveRailGeometryTest.run();
+        IconContentAnalyzerTest.run();
         RecentAppsTrackerTest.run();
         PinyinEngineTest.run();
         QuickCalcEngineTest.run();
@@ -21,6 +23,6 @@ public final class RunAllTests {
         WeatherSyncEngineTest.run();
         AppSearchEngineTest.run();
         AuroraThemeTest.run();
-        System.out.println("ALL 10 TEST SUITES PASSED.");
+        System.out.println("ALL 11 TEST SUITES PASSED.");
     }
 }

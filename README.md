@@ -1,6 +1,19 @@
-# 极简桌面 (Minimalist Launcher · v3.2.3)
+# 极简桌面 (Minimalist Launcher · v3.2.4)
 
-一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、纯净系统后台交互、毛玻璃微卡顶部媒体控制条、隐私极简通知到达提醒与点进自动消点、App Pop-up 关联子应用集合、拇指黄金区双侧字母波浪导轨、120Hz 紧贴软键盘极速搜索、弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
+一款追求极致流畅与单手人体工学的 Android 原生桌面启动器（Home App），零第三方臃肿库依赖，支持 120Hz 高刷锁定、首页一体流（Unified Stream）、纯净系统后台交互、杂志衬线居中大时钟、毛玻璃微卡顶部媒体控制条、隐私极简通知到达提醒与点进自动消点、App Pop-up 关联子应用集合、带防遮挡悬浮字母气泡的拇指短字母导轨、高清满幅无白框全系列图标造型、120Hz 紧贴软键盘极速搜索、液态玻璃弹出式文件夹、日出日落护眼壁纸与零后台唤醒无障碍手势控制。
+
+## v3.2.4 视觉美学重塑（杂志衬线大时钟 · 防遮挡悬浮字母气泡 · 高清满幅图标重做）
+- **杂志封面级顶部大时钟与日落暮色配色修复 ([`NiagaraHeaderView`](src/com/niagara/local/NiagaraHeaderView.java) + [`HeroStatusBarView`](src/com/niagara/local/HeroStatusBarView.java) + [`AuroraTheme`](src/com/niagara/local/AuroraTheme.java))**：
+  - 升级默认居中时钟为「杂志衬线 · 居中」：顶部居中合排 `日期 · 星期 · ☀ 温度`，正下方呈现 64sp 粗体衬线大时钟（`HH:mm`），农历与按需电量清爽收于下方、零重复信息；
+  - 新增「锁屏粗体 · 无冒号 (`HHmm`)」风格，方便与 ColorOS 无冒号锁屏风格一键对齐；
+  - 修复日落暮色时段（如山岚叠翠日落）深蓝天幕误配亮色黑字的 Bug，自动切换为通透暖白浅字配色。
+- **字母波浪导轨防手指遮挡与深色山峦高对比升级 ([`WaveRailGeometry`](src/com/niagara/local/WaveRailGeometry.java) + [`NiagaraWaveView`](src/com/niagara/local/NiagaraWaveView.java))**：
+  - 新增避让拇指的 `50dp` 磨砂悬浮大字母气泡（推离边缘 `126dp` 且相对触点上抬 `26dp`，向内深拉平滑延展为 `R · 应用名` 胶囊），手指绝不再压住当前字母；
+  - 波浪振幅由 `46dp` 增至 `62dp`，波峰附带微圆托底，并在「山岚叠翠白昼下半屏深绿山谷」等底暗背景上自动切换亮白高对比字母与柔光阴影。
+- **以「原样高清 · Native」为基准重构全部 8 套图标造型与液态玻璃文件夹 ([`IconContentAnalyzer`](src/com/niagara/local/IconContentAnalyzer.java) + [`IconShaper`](src/com/niagara/local/IconShaper.java) + [`IconPackManager`](src/com/niagara/local/IconPackManager.java))**：
+  - 渲染基准提升至 `60dp` 高清画布 + 真实屏幕 `densityDpi` 拉取；`AdaptiveIconDrawable` 修正为 AOSP 标准 `0.25f` (`108dp/72dp`) 无损比例；
+  - 新增纯 JVM `IconContentAnalyzer` 自动识别满幅图标（微信、支付宝、银行、ColorOS 预圆角图标等），彻底根除“套白框缩水 26%”问题，采用边缘同色补角实现 100% 满幅出血；
+  - 全新四段三次贝塞尔 G2 连续曲率超椭圆（iOS / ColorOS 轮廓），并重做液态玻璃、One UI、Pixel 正圆、Material You（API 33+ 优先原生 `getMonochrome()`）、微立体 3D 浮空阴影、徕卡高反差黑白、晶莹色珠 Niagara Dots 与液态玻璃 2×2 文件夹。
 
 ## v3.2.3 深度优化与设置瘦身（通知左滑/点进秒清 · 左侧防误触 · 短导轨轻松够 A · 设置去冗余）
 - **彻底修复微信等应用左滑消不掉通知 & 点进自动清除系统通知 ([`NotificationHubService`](src/com/niagara/local/NotificationHubService.java) + [`MainActivity`](src/com/niagara/local/MainActivity.java))**：

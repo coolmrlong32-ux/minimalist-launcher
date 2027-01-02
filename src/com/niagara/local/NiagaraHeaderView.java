@@ -26,14 +26,16 @@ import android.widget.LinearLayout;
 import android.widget.TextClock;
 import android.widget.TextView;
 
+import java.util.Calendar;
 import java.util.Locale;
 
 /**
- * 原生 Niagara 一体流顶部一览组件 (NiagaraHeaderView v2.8.0)：
+ * 原生 Niagara 一体流顶部一览组件 (NiagaraHeaderView v3.2.4)：
  * - 作为 ListView HeaderView 融入首页纵向滚动流（Unified Stream），内容少时自动留白下沉至单手拇指区，
  *   内容多或贴满微件/播放音乐时与常用列表整屏丝滑同滚；
- * - 支持 3 种原生时钟排版风格（经典纤巧 / 现代粗体圆润 / 极简居中）；
- * - 日程、便签、无边框极简媒体条全面去 Emoji，改用纯矢量微图标与 2dp 细进度线；
+ * - 支持 4 种原生时钟排版风格（经典纤巧 / 现代粗体圆润 / 杂志衬线居中 / 锁屏粗体无冒号）；
+ * - 杂志衬线居中模式复刻封面构图：顶部居中「日期 · 星期 · 天气温度」+ 下方 64sp 粗体衬线大时钟；
+ * - 日程、便签、无边框极简媒体条全面去 Emoji，改用纯矢量微图标与 2.5dp 细进度线；
  * - 提供 applySearchFadeProgress(p) 与搜索过渡 220ms 动画完整联动，由动画回调控制显隐。
  */
 final class NiagaraHeaderView extends LinearLayout {
@@ -41,11 +43,14 @@ final class NiagaraHeaderView extends LinearLayout {
     static final int CLOCK_CLASSIC = 0;
     static final int CLOCK_BOLD = 1;
     static final int CLOCK_CENTERED = 2;
+    static final int CLOCK_EDITORIAL = CLOCK_CENTERED;
+    static final int CLOCK_LOCKSCREEN = 3;
 
     static final String[] CLOCK_STYLE_NAMES = {
             "经典纤巧 · 左对齐",
             "现代圆润 · 粗体",
-            "极简居中 · 壁纸构图"
+            "杂志衬线 · 居中",
+            "锁屏粗体 · 无冒号"
     };
 
     interface Callbacks {
@@ -64,12 +69,22 @@ final class NiagaraHeaderView extends LinearLayout {
     private final AuroraTheme theme;
     private final Typeface typeface;
     private float textScale;
-    private int clockStyle = CLOCK_CLASSIC;
+    private int clockStyle = CLOCK_EDITORIAL;
+    private boolean use24Hour = true;
 
     private final LinearLayout contentBox;
+    private final LinearLayout topMetaRow;
+    private final TextView topDateView;
+    private final LinearLayout topWeatherSeg;
+    private final HeroStatusBarView.WeatherGlyphView topWeatherIcon;
+    private final TextView topTempView;
     private final TextClock mainClockView;
     private final TextView dateLunarView;
     private final HeroStatusBarView heroStatusBar;
+
+    private String lastDateStr = "";
+    private String lastLunarStr = "";
+    private String lastWeatherSummary = "";
 
     private final LinearLayout agendaRow;
     private final TextView agendaText;
@@ -97,6 +112,7 @@ final class NiagaraHeaderView extends LinearLayout {
         this.typeface = typeface != null ? typeface : Typeface.DEFAULT;
         this.textScale = textScale;
         this.clockStyle = clockStyle;
+        this.use24Hour = use24h;
 
         setOrientation(VERTICAL);
         setClipChildren(false);
@@ -107,9 +123,63 @@ final class NiagaraHeaderView extends LinearLayout {
         contentBox.setClipChildren(false);
         addView(contentBox, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // 0. 封面式顶部副信息行（仅杂志衬线 / 锁屏风格显示于大时钟正上方：日期 星期  ☀ 温度）
+        topMetaRow = new LinearLayout(ctx);
+        topMetaRow.setOrientation(HORIZONTAL);
+        topMetaRow.setGravity(Gravity.CENTER);
+        topMetaRow.setVisibility(View.GONE);
+        int metaInk = theme.isLight ? 0xD614241D : 0xDDF2ECE6;
+
+        topDateView = new TextView(ctx);
+        topDateView.setTextColor(metaInk);
+        topDateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.0f * textScale);
+        topDateView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        topDateView.setLetterSpacing(0.03f);
+        topDateView.setIncludeFontPadding(false);
+        topDateView.setShadowLayer(theme.isLight ? dp(1.0f) : dp(2.2f), 0f, dp(0.7f),
+                theme.isLight ? 0x16000000 : 0x42000000);
+        if (cb != null) {
+            topDateView.setOnClickListener(v -> cb.onDateClick());
+            topDateView.setOnLongClickListener(v -> { cb.onLongPress(); return true; });
+        }
+        topMetaRow.addView(topDateView, new LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        topWeatherSeg = new LinearLayout(ctx);
+        topWeatherSeg.setOrientation(HORIZONTAL);
+        topWeatherSeg.setGravity(Gravity.CENTER_VERTICAL);
+        topWeatherSeg.setVisibility(View.GONE);
+        topWeatherIcon = new HeroStatusBarView.WeatherGlyphView(ctx, theme);
+        topWeatherIcon.setMonochromeTint(metaInk);
+        LayoutParams twiLp = new LayoutParams(dp(16), dp(16));
+        twiLp.rightMargin = dp(4);
+        topWeatherSeg.addView(topWeatherIcon, twiLp);
+
+        topTempView = new TextView(ctx);
+        topTempView.setTextColor(metaInk);
+        topTempView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.0f * textScale);
+        topTempView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        topTempView.setFontFeatureSettings("tnum");
+        topTempView.setIncludeFontPadding(false);
+        topTempView.setShadowLayer(theme.isLight ? dp(1.0f) : dp(2.2f), 0f, dp(0.7f),
+                theme.isLight ? 0x16000000 : 0x42000000);
+        topWeatherSeg.addView(topTempView, new LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (cb != null) {
+            topWeatherSeg.setOnClickListener(v -> cb.onWeatherClick());
+            topWeatherSeg.setOnLongClickListener(v -> { cb.onLongPress(); return true; });
+        }
+        LayoutParams twsLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        twsLp.leftMargin = dp(10);
+        topMetaRow.addView(topWeatherSeg, twsLp);
+
+        LayoutParams tmLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tmLp.gravity = Gravity.CENTER_HORIZONTAL;
+        tmLp.bottomMargin = dp(2);
+        contentBox.addView(topMetaRow, tmLp);
+
         // 1. 主时钟
         mainClockView = new TextClock(ctx);
-        setUse24Hour(use24h);
         mainClockView.setTextColor(theme.textPrimary);
         mainClockView.setFontFeatureSettings("tnum");
         mainClockView.setIncludeFontPadding(false);
@@ -380,11 +450,17 @@ final class NiagaraHeaderView extends LinearLayout {
     }
 
     void applyClockStyle(int style) {
-        this.clockStyle = Math.max(CLOCK_CLASSIC, Math.min(CLOCK_CENTERED, style));
-        boolean centered = (this.clockStyle == CLOCK_CENTERED);
+        this.clockStyle = Math.max(CLOCK_CLASSIC, Math.min(CLOCK_LOCKSCREEN, style));
+        boolean centered = (this.clockStyle == CLOCK_EDITORIAL || this.clockStyle == CLOCK_LOCKSCREEN);
+        boolean editorial = (this.clockStyle == CLOCK_EDITORIAL);
+        boolean lockscreen = (this.clockStyle == CLOCK_LOCKSCREEN);
+
         contentBox.setPadding(centered ? dp(6) : 0, 0, 0, 0);
         contentBox.setGravity(centered ? Gravity.CENTER_HORIZONTAL : Gravity.START);
         heroStatusBar.setCentered(centered);
+        heroStatusBar.setWeatherSegmentHidden(editorial);
+
+        topMetaRow.setVisibility(centered ? View.VISIBLE : View.GONE);
 
         LayoutParams mbLp = (LayoutParams) mediaBar.getLayoutParams();
         if (mbLp != null) {
@@ -396,6 +472,7 @@ final class NiagaraHeaderView extends LinearLayout {
 
         LayoutParams cLp = (LayoutParams) mainClockView.getLayoutParams();
         cLp.gravity = centered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
+        cLp.topMargin = centered ? dp(1) : 0;
         mainClockView.setLayoutParams(cLp);
 
         LayoutParams dLp = (LayoutParams) dateLunarView.getLayoutParams();
@@ -411,25 +488,63 @@ final class NiagaraHeaderView extends LinearLayout {
         nLp.gravity = centered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
         noteRow.setLayoutParams(nLp);
 
-        if (this.clockStyle == CLOCK_BOLD) {
+        if (editorial) {
+            // 图 5 杂志封面构图：上方居中「日期 星期 ☀温度」+ 下方 64sp 粗体衬线大时钟
+            mainClockView.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+            mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 64f * textScale);
+            mainClockView.setLetterSpacing(0.03f);
+            mainClockView.setTextColor(theme.isLight ? 0xEB14241D : 0xEBF3EFEA);
+            mainClockView.setShadowLayer(theme.isLight ? dp(1.8f) : dp(4.2f), 0f, dp(1.2f),
+                    theme.isLight ? 0x18000000 : 0x42000000);
+            dateLunarView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f * textScale);
+            dateLunarView.setPadding(dp(2), dp(4), dp(2), 0);
+        } else if (lockscreen) {
+            // 锁屏粗体 · 无冒号（对齐 ColorOS 锁屏 1548 大粗体）
+            mainClockView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 64f * textScale);
+            mainClockView.setLetterSpacing(0.01f);
+            mainClockView.setTextColor(theme.isLight ? 0xEB1F342A : 0xF0F4F1ED);
+            mainClockView.setShadowLayer(theme.isLight ? dp(1.6f) : dp(3.8f), 0f, dp(1.1f),
+                    theme.isLight ? 0x18000000 : 0x46000000);
+            dateLunarView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f * textScale);
+            dateLunarView.setPadding(dp(2), dp(4), dp(2), 0);
+        } else if (this.clockStyle == CLOCK_BOLD) {
             mainClockView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
             mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f * textScale);
             mainClockView.setLetterSpacing(-0.01f);
-        } else if (this.clockStyle == CLOCK_CENTERED) {
-            mainClockView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-            mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f * textScale);
-            mainClockView.setLetterSpacing(0.02f);
+            mainClockView.setTextColor(theme.textPrimary);
+            mainClockView.setShadowLayer(theme.isLight ? dp(1.4f) : dp(3.2f), 0f, dp(1f),
+                    theme.isLight ? 0x16000000 : 0x52000000);
+            dateLunarView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.0f * textScale);
+            dateLunarView.setPadding(dp(2), dp(5), dp(2), 0);
         } else {
             mainClockView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
             mainClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 46f * textScale);
             mainClockView.setLetterSpacing(0.01f);
+            mainClockView.setTextColor(theme.textPrimary);
+            mainClockView.setShadowLayer(theme.isLight ? dp(1.4f) : dp(3.2f), 0f, dp(1f),
+                    theme.isLight ? 0x16000000 : 0x52000000);
+            dateLunarView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.0f * textScale);
+            dateLunarView.setPadding(dp(2), dp(5), dp(2), 0);
         }
+
+        applyClockFormat();
+        renderDateLunarContent();
+        renderTopWeatherContent();
+    }
+
+    private void applyClockFormat() {
+        boolean omitColon = (clockStyle == CLOCK_LOCKSCREEN);
+        String fmt = use24Hour
+                ? (omitColon ? "HHmm" : "HH:mm")
+                : (omitColon ? "hmm" : "h:mm");
+        mainClockView.setFormat24Hour(fmt);
+        mainClockView.setFormat12Hour(fmt);
     }
 
     void setUse24Hour(boolean use24h) {
-        String fmt = use24h ? "HH:mm" : "h:mm";
-        mainClockView.setFormat24Hour(fmt);
-        mainClockView.setFormat12Hour(fmt);
+        this.use24Hour = use24h;
+        applyClockFormat();
     }
 
     void setStatusBarMode(int mode) {
@@ -438,8 +553,9 @@ final class NiagaraHeaderView extends LinearLayout {
 
     void applyTextScale(float scale) {
         this.textScale = scale;
+        topDateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.0f * textScale);
+        topTempView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.0f * textScale);
         applyClockStyle(this.clockStyle);
-        dateLunarView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.0f * textScale);
         heroStatusBar.setTextScale(textScale);
         agendaText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.6f * textScale);
         noteText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.6f * textScale);
@@ -448,16 +564,31 @@ final class NiagaraHeaderView extends LinearLayout {
     }
 
     void updateDateLunar(String dateStr, String lunar) {
-        String safeDate = dateStr == null ? "" : dateStr;
-        String safeLunar = (lunar != null && !lunar.isEmpty()) ? lunar : "清风徐来";
-        SpannableStringBuilder dsb = new SpannableStringBuilder(safeDate);
-        dsb.append("   ");
-        int lunarStart = dsb.length();
-        dsb.append(safeLunar);
-        dsb.setSpan(new TypefaceSpan("sans-serif"), lunarStart, dsb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        dsb.setSpan(new ForegroundColorSpan(theme.isLight ? 0x99141824 : 0x99F1F5F9),
-                lunarStart, dsb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        dateLunarView.setText(dsb);
+        this.lastDateStr = dateStr == null ? "" : dateStr;
+        this.lastLunarStr = lunar == null ? "" : lunar;
+        renderDateLunarContent();
+    }
+
+    private void renderDateLunarContent() {
+        String safeDate = lastDateStr == null ? "" : lastDateStr;
+        String safeLunar = (lastLunarStr != null && !lastLunarStr.isEmpty()) ? lastLunarStr : "清风徐来";
+        topDateView.setText(safeDate);
+        if (clockStyle == CLOCK_EDITORIAL || clockStyle == CLOCK_LOCKSCREEN) {
+            dateLunarView.setTextColor(theme.isLight ? 0x9914241D : 0xA8EAE4DE);
+            dateLunarView.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+            dateLunarView.setText(safeLunar);
+        } else {
+            dateLunarView.setTextColor(theme.isLight ? 0xD9141824 : 0xD9F1F5F9);
+            dateLunarView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            SpannableStringBuilder dsb = new SpannableStringBuilder(safeDate);
+            dsb.append("   ");
+            int lunarStart = dsb.length();
+            dsb.append(safeLunar);
+            dsb.setSpan(new TypefaceSpan("sans-serif"), lunarStart, dsb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            dsb.setSpan(new ForegroundColorSpan(theme.isLight ? 0x99141824 : 0x99F1F5F9),
+                    lunarStart, dsb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            dateLunarView.setText(dsb);
+        }
     }
 
     void updateMetrics(int batteryPct, boolean charging, float batteryTempC, double ramAvailGb) {
@@ -465,7 +596,26 @@ final class NiagaraHeaderView extends LinearLayout {
     }
 
     void updateWeather(String summary) {
+        this.lastWeatherSummary = summary == null ? "" : summary;
         heroStatusBar.updateWeather(summary);
+        renderTopWeatherContent();
+    }
+
+    private void renderTopWeatherContent() {
+        if (clockStyle != CLOCK_EDITORIAL) {
+            topWeatherSeg.setVisibility(View.GONE);
+            return;
+        }
+        String compact = HeroStatusBarView.extractCompactTemp(lastWeatherSummary);
+        int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        boolean isDay = (hour >= 6 && hour < 18);
+        topWeatherIcon.setCondition(HeroStatusBarView.parseWeatherCondition(lastWeatherSummary, isDay));
+        if (compact.isEmpty()) {
+            topTempView.setText("天气");
+        } else {
+            topTempView.setText(compact);
+        }
+        topWeatherSeg.setVisibility(View.VISIBLE);
     }
 
     void updateAgenda(String summary) {

@@ -16,6 +16,8 @@ final class WaveRailGeometry {
     static final float BOTTOM_MARGIN_EXTRA_DP = 96f;
     static final float MIN_TOP_CLEARANCE_DP = 168f;
     static final float MAX_ANDROID_EXCLUSION_DP = 196f;
+    static final float FLOATING_BUBBLE_EDGE_OFFSET_DP = 126f;
+    static final float FLOATING_BUBBLE_LIFT_DP = 26f;
 
     private WaveRailGeometry() {}
 
@@ -64,5 +66,29 @@ final class WaveRailGeometry {
         }
         topY = Math.max(0, Math.min(maxTop, topY));
         return new int[]{topY, Math.min(railHeightPx, topY + span)};
+    }
+
+    /**
+     * 计算避让拇指的悬浮大字母气泡中心坐标 [cx, cy]：
+     * - 水平方向固定推离边缘 126dp（远离 45~65dp 拇指指肚遮挡区），左手模式自动镜像向右；
+     * - 垂直方向相对触点上抬 26dp（防止指肚斜向挡住视线），并夹紧在导轨可视边界内。
+     */
+    static float[] computeFloatingBubbleCenter(int viewW, int viewH, boolean alignLeft,
+                                               float touchLocalY, float bubbleSizePx, float dp) {
+        float safeDp = Math.max(1f, dp);
+        float half = Math.max(1f, bubbleSizePx * 0.5f);
+        float padX = 8f * safeDp;
+        float padY = 6f * safeDp;
+        float offset = FLOATING_BUBBLE_EDGE_OFFSET_DP * safeDp;
+        float rawX = alignLeft ? offset : (viewW - offset);
+        float minX = half + padX;
+        float maxX = Math.max(minX, viewW - half - padX);
+        float cx = Math.max(minX, Math.min(maxX, rawX));
+
+        float rawY = touchLocalY - FLOATING_BUBBLE_LIFT_DP * safeDp;
+        float minY = half + padY;
+        float maxY = Math.max(minY, viewH - half - padY);
+        float cy = Math.max(minY, Math.min(maxY, rawY));
+        return new float[]{cx, cy};
     }
 }
