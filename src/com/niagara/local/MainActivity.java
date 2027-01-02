@@ -419,6 +419,14 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {}
 
+        // v3.2.4 一次性平滑迁移：默认升级至图 5 同款杂志衬线居中大时钟（用户随时可在设置中自由切换其他 3 种风格）
+        if (!prefs.getBoolean("clock_style_v324_migrated", false)) {
+            prefs.edit()
+                    .putInt(K_CLOCK_STYLE, NiagaraHeaderView.CLOCK_EDITORIAL)
+                    .putBoolean("clock_style_v324_migrated", true)
+                    .apply();
+        }
+
         applyThemeAndWindowFlags();
         virtualSettingsApp = createSettingsAppEntry();
         popupController = createPopupController();
@@ -864,7 +872,7 @@ public class MainActivity extends Activity {
                 theme,
                 typeface,
                 textScale,
-                prefs.getInt(K_CLOCK_STYLE, NiagaraHeaderView.CLOCK_CLASSIC),
+                prefs.getInt(K_CLOCK_STYLE, NiagaraHeaderView.CLOCK_EDITORIAL),
                 android.text.format.DateFormat.is24HourFormat(this),
                 resolveStatusBarMode(),
                 new NiagaraHeaderView.Callbacks() {
@@ -1012,9 +1020,9 @@ public class MainActivity extends Activity {
         setupWaveListCoupling();
 
         blurSceneContainer.addView(rightWaveBar, new FrameLayout.LayoutParams(
-                dp(210), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END));
+                dp(236), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END));
         blurSceneContainer.addView(leftGhostWaveBar, new FrameLayout.LayoutParams(
-                dp(210), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
+                dp(236), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
 
         root.addView(blurSceneContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -2870,6 +2878,7 @@ public class MainActivity extends Activity {
 
         AppExecutors.getInstance().computation().execute(() -> {
             Process.setThreadPriority(ColorOsBackgroundPolicy.clampThreadPriority(Process.THREAD_PRIORITY_BACKGROUND));
+            final int targetIconDpi = getResources().getDisplayMetrics().densityDpi;
             final List<AppEntry> loaded = new ArrayList<>();
             try {
                 for (UserHandle u : launcherApps.getProfiles()) {
@@ -2887,7 +2896,7 @@ public class MainActivity extends Activity {
                             a.shapedIcon = old.shapedIcon;
                             a.shapedMode = old.shapedMode;
                         } else {
-                            try { a.rawIcon = info.getBadgedIcon(0); } catch (Throwable ignored) {}
+                            try { a.rawIcon = info.getBadgedIcon(targetIconDpi); } catch (Throwable ignored) {}
                             shapeIconInBg(a);
                         }
                         loaded.add(a);
@@ -3870,11 +3879,12 @@ public class MainActivity extends Activity {
             h.titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(isFav ? 15.5f : 14.5f));
             h.titleView.setLetterSpacing(0.01f);
             h.titleView.setTypeface(isGroupActive ? boldTypeface : typeface);
+            boolean lightWithDarkLower = theme.isLight && theme.lowerBackdropDark;
             h.titleView.setShadowLayer(
-                    theme.isLight ? dp(1.0f) : dp(2.2f),
+                    lightWithDarkLower ? dp(2.4f) : (theme.isLight ? dp(1.0f) : dp(2.2f)),
                     0f,
-                    dp(0.6f),
-                    theme.isLight ? 0x20FFFFFF : 0x48000000);
+                    lightWithDarkLower ? dp(0.3f) : dp(0.6f),
+                    lightWithDarkLower ? 0x6EFFFFFF : (theme.isLight ? 0x20FFFFFF : 0x48000000));
             h.titleView.setText(cleanSearchQ.isEmpty() ? app.label : buildHighlightedLabel(app.label, cleanSearchQ));
 
             String pkg = app.component != null ? app.component.getPackageName() : "";
@@ -4569,7 +4579,7 @@ public class MainActivity extends Activity {
             }
             @Override public String getCurrentClockStyleName() {
                 int idx = Math.max(0, Math.min(NiagaraHeaderView.CLOCK_STYLE_NAMES.length - 1,
-                        prefs.getInt(K_CLOCK_STYLE, NiagaraHeaderView.CLOCK_CLASSIC)));
+                        prefs.getInt(K_CLOCK_STYLE, NiagaraHeaderView.CLOCK_EDITORIAL)));
                 return NiagaraHeaderView.CLOCK_STYLE_NAMES[idx].split(" · ")[0];
             }
             @Override public String getCurrentStatusBarModeName() {
@@ -4817,7 +4827,7 @@ public class MainActivity extends Activity {
 
     private void showClockStylePickerDialog() {
         int cur = Math.max(0, Math.min(NiagaraHeaderView.CLOCK_STYLE_NAMES.length - 1,
-                prefs.getInt(K_CLOCK_STYLE, NiagaraHeaderView.CLOCK_CLASSIC)));
+                prefs.getInt(K_CLOCK_STYLE, NiagaraHeaderView.CLOCK_EDITORIAL)));
         showSingleChoiceDialog("时钟排版风格", NiagaraHeaderView.CLOCK_STYLE_NAMES, cur, idx -> {
             prefs.edit().putInt(K_CLOCK_STYLE, idx).apply();
             if (niagaraHeaderView != null) niagaraHeaderView.applyClockStyle(idx);

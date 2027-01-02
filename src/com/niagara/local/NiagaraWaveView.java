@@ -55,9 +55,11 @@ final class NiagaraWaveView extends View {
         void onWaveScrubEnd();
     }
 
-    /** 高斯波峰最大横向偏移 (dp) 与标准差 σ (dp)。 */
-    private static final float MAX_WAVE_PEAK_DP = 46f;
-    private static final float WAVE_SIGMA_DP = 48f;
+    /** 高斯波峰最大横向偏移 (dp) 与标准差 σ (dp)：拉大避让距离，避免手指压住当前字母。 */
+    private static final float MAX_WAVE_PEAK_DP = 62f;
+    private static final float WAVE_SIGMA_DP = 52f;
+    /** 避让拇指悬浮大字母气泡直径 (dp)。 */
+    private static final float FLOATING_BUBBLE_DP = 50f;
     /** 系统手势排除区：跟随时触点上下各 90dp（总高 180dp ≤ 系统 200dp 上限），常驻区 160dp。 */
     private static final float EXCLUSION_TRACK_HALF_DP = 90f;
     private static final float EXCLUSION_IDLE_HEIGHT_DP = 160f;
@@ -70,6 +72,7 @@ final class NiagaraWaveView extends View {
     private final Paint letterPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint crestCirclePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint crestStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint crestTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF pillRect = new RectF();
 
@@ -137,6 +140,7 @@ final class NiagaraWaveView extends View {
         this.dp = ctx.getResources().getDisplayMetrics().density;
         letterPaint.setTextAlign(Paint.Align.CENTER);
         crestTextPaint.setTextAlign(Paint.Align.CENTER);
+        crestStrokePaint.setStyle(Paint.Style.STROKE);
         // 不再常驻 LAYER_TYPE_HARDWARE，彻底释放 ~8-9MB 闲置 GPU 离屏 FBO 纹理
     }
 
@@ -367,6 +371,8 @@ final class NiagaraWaveView extends View {
 
         String[] symArr = symbolStrings;
         int len = Math.min(symbols.length(), symArr.length);
+        boolean splitDarkLower = theme.isLight && theme.lowerBackdropDark;
+
         for (int i = 0; i < len; i++) {
             char ch = symbols.charAt(i);
             float drawY = slot * i + slot * 0.5f;
@@ -374,14 +380,20 @@ final class NiagaraWaveView extends View {
             float focus = Math.min(1f, factor * waveStrength);
             float drawX = baseX + dir * maxShiftPx * factor;
             boolean isActive = (i == activeIdx && waveStrength > 0.10f);
+            boolean overDarkBg = !theme.isLight || (splitDarkLower && drawY >= h * 0.28f);
 
             boolean hasApp = ch == '★' || availableLetters.contains(ch);
 
             if (dotVis > 0.01f) {
-                int baseDotCol = (ch == '★')
-                        ? theme.accent
-                        : (hasApp ? theme.textPrimary : theme.textSecondary);
-                int dotAlpha = hasApp ? (theme.isLight ? 0x9E : 0xA8) : (theme.isLight ? 0x2C : 0x30);
+                int baseDotCol;
+                if (ch == '★') {
+                    baseDotCol = overDarkBg ? (theme.isLight ? 0xFFF2F8F5 : theme.accent) : theme.accent;
+                } else if (overDarkBg) {
+                    baseDotCol = hasApp ? 0xFFF4F7F6 : 0xFFB8C9C3;
+                } else {
+                    baseDotCol = hasApp ? theme.textPrimary : theme.textSecondary;
+                }
+                int dotAlpha = hasApp ? (overDarkBg ? 0xBC : 0x9E) : (overDarkBg ? 0x42 : 0x2C);
                 dotPaint.setColor(baseDotCol);
                 dotPaint.setAlpha(Math.round(dotAlpha * dotVis));
                 float dotR = (ch == '★') ? (2.25f * dp) : (hasApp ? 1.65f * dp : 0.90f * dp);
@@ -390,24 +402,46 @@ final class NiagaraWaveView extends View {
 
             if (letterVis <= 0.01f) continue;
 
+            // 波峰当前字母微圆托底：即使手指刚落上也能在导轨弧顶一眼定位
+            if (isActive && waveStrength > 0.15f) {
+                float badgeR = 13.5f * dp * (0.75f + 0.25f * waveStrength);
+                crestCirclePaint.clearShadowLayer();
+                crestCirclePaint.setColor(theme.isLight ? 0xE8FFFFFF : 0xE01E293B);
+                crestCirclePaint.setAlpha(Math.round(225f * Math.min(1f, waveStrength)));
+                canvas.drawCircle(drawX, drawY, badgeR, crestCirclePaint);
+                crestStrokePaint.setStrokeWidth(Math.max(1f, 0.9f * dp));
+                crestStrokePaint.setColor(theme.isLight ? ((theme.accent & 0x00FFFFFF) | 0x55000000) : 0x66FFFFFF);
+                crestStrokePaint.setAlpha(Math.round(180f * Math.min(1f, waveStrength)));
+                canvas.drawCircle(drawX, drawY, badgeR, crestStrokePaint);
+            }
+
             int color;
             if (isActive) {
-                color = theme.accent;
+                color = theme.isLight ? theme.accent : 0xFFFFFFFF;
             } else if (hasApp) {
-                int alpha = waveStrength > 0.1f ? 0xEE000000 : (theme.isLight ? 0xCC000000 : 0xB8000000);
-                color = (theme.textPrimary & 0x00FFFFFF) | alpha;
+                if (overDarkBg) {
+                    int alpha = waveStrength > 0.1f ? 0xF5000000 : 0xCC000000;
+                    color = 0x00F8FAFC | alpha;
+                } else {
+                    int alpha = waveStrength > 0.1f ? 0xEE000000 : 0xCC000000;
+                    color = (theme.textPrimary & 0x00FFFFFF) | alpha;
+                }
             } else {
-                color = (theme.textSecondary & 0x00FFFFFF) | (waveStrength > 0.1f ? 0x58000000 : 0x30000000);
+                color = overDarkBg
+                        ? (0x00CBD5E1 | (waveStrength > 0.1f ? 0x70000000 : 0x3C000000))
+                        : ((theme.textSecondary & 0x00FFFFFF) | (waveStrength > 0.1f ? 0x58000000 : 0x30000000));
             }
-            float alphaMul = (1f - 0.55f * waveStrength * (1f - factor)) * letterVis;
+            float alphaMul = (1f - 0.36f * waveStrength * (1f - factor)) * letterVis;
             letterPaint.setColor(color);
             letterPaint.setAlpha(Math.round(((color >>> 24) & 0xFF) * Math.max(0f, Math.min(1f, alphaMul))));
-            letterPaint.setTextSize(10.5f * dp * (1f + 0.85f * focus));
+            letterPaint.setTextSize(11.0f * dp * (1f + 0.78f * focus));
             letterPaint.setTypeface(isActive ? boldTypeface : typeface);
             if (isActive) {
-                letterPaint.setShadowLayer(3.2f * dp, 0f, 1.0f * dp, theme.isLight ? 0x24000000 : 0x55000000);
-            } else {
                 letterPaint.clearShadowLayer();
+            } else if (overDarkBg) {
+                letterPaint.setShadowLayer(2.6f * dp, 0f, 0.9f * dp, 0x78000000);
+            } else {
+                letterPaint.setShadowLayer(2.0f * dp, 0f, 0.5f * dp, 0x66FFFFFF);
             }
 
             float baseline = drawY - (letterPaint.descent() + letterPaint.ascent()) * 0.5f;
@@ -415,47 +449,90 @@ final class NiagaraWaveView extends View {
         }
         letterPaint.clearShadowLayer();
 
-        if (pullLaunchEnabled && pullExpandFrac > 0.02f && activeIdx >= 0 && activeIdx < symbols.length()
-                && waveStrength > 0.08f && smoothY >= 0) {
+        // 避让手指的独立悬浮磨砂大字母气泡（推离边缘 126dp + 相对触点上抬 26dp；向内深拉平滑延展为直达首应用胶囊）
+        if (activeIdx >= 0 && activeIdx < symbols.length() && waveStrength > 0.12f && smoothY >= 0) {
+            float bubbleVis = Math.max(0f, Math.min(1f, (waveStrength - 0.12f) / 0.55f));
             char ch = symbols.charAt(activeIdx);
-            String previewApp = topAppPreview.get(ch);
-            if (previewApp != null && !previewApp.isEmpty()) {
-                float activeDrawY = slot * activeIdx + slot * 0.5f;
-                float activeDrawX = baseX + dir * maxShiftPx * calculateGaussianFactor(activeDrawY, smoothY, sigma);
-                float pillH = 30f * dp;
-                float halfH = pillH * 0.5f;
-                float anchorX = activeDrawX + dir * 20f * dp;
-                float cy = Math.max(halfH + 8f * dp, Math.min(h - halfH - 8f * dp, smoothY - 2f * dp));
+            String activeSym = symArr[activeIdx];
+            String previewApp = (pullLaunchEnabled && pullExpandFrac > 0.02f) ? topAppPreview.get(ch) : null;
+            boolean expanding = previewApp != null && !previewApp.isEmpty();
 
-                String launchLabel = "→ " + previewApp;
-                crestTextPaint.setTextSize(12.8f * dp);
+            float bubbleH = FLOATING_BUBBLE_DP * dp;
+            float halfH = bubbleH * 0.5f;
+            float[] center = WaveRailGeometry.computeFloatingBubbleCenter(w, h, alignLeft, smoothY, bubbleH, dp);
+            float cx = center[0];
+            float cy = center[1];
+
+            float curW = bubbleH;
+            String launchLabel = "";
+            if (expanding) {
+                launchLabel = activeSym + " · " + previewApp;
+                crestTextPaint.setTextSize(14.5f * dp);
                 crestTextPaint.setTypeface(boldTypeface);
                 float tw = crestTextPaint.measureText(launchLabel);
-                float fullPillW = Math.max(pillH, Math.min(w - 58f * dp, tw + 22f * dp));
-                float curW = pillH + (fullPillW - pillH) * pullExpandFrac;
-
-                if (alignLeft) {
-                    float left = Math.min(w - curW - 8f * dp, anchorX);
-                    pillRect.set(left, cy - halfH, left + curW, cy + halfH);
-                } else {
-                    float right = Math.max(curW + 8f * dp, anchorX);
-                    pillRect.set(right - curW, cy - halfH, right, cy + halfH);
-                }
-
-                crestCirclePaint.setColor(theme.accent);
-                crestCirclePaint.setAlpha(Math.round(235f * pullExpandFrac));
-                crestCirclePaint.setShadowLayer(4f * dp, 0f, 1.5f * dp, 0x26000000);
-                canvas.drawRoundRect(pillRect, halfH, halfH, crestCirclePaint);
-                crestCirclePaint.setAlpha(255);
-
-                if (pullExpandFrac > 0.35f) {
-                    crestTextPaint.setColor(0xFFFFFFFF);
-                    crestTextPaint.setAlpha(Math.round(255f * Math.min(1f, (pullExpandFrac - 0.35f) / 0.5f)));
-                    float by = pillRect.centerY() - (crestTextPaint.descent() + crestTextPaint.ascent()) * 0.5f;
-                    canvas.drawText(launchLabel, pillRect.centerX(), by, crestTextPaint);
-                    crestTextPaint.setAlpha(255);
-                }
+                float fullW = Math.max(bubbleH, Math.min(w - 20f * dp, tw + 28f * dp));
+                curW = bubbleH + (fullW - bubbleH) * pullExpandFrac;
             }
+
+            if (alignLeft) {
+                float left = Math.max(8f * dp, Math.min(w - curW - 8f * dp, cx - halfH));
+                pillRect.set(left, cy - halfH, left + curW, cy + halfH);
+            } else {
+                float right = Math.min(w - 8f * dp, Math.max(curW + 8f * dp, cx + halfH));
+                pillRect.set(right - curW, cy - halfH, right, cy + halfH);
+            }
+
+            float scale = 0.84f + 0.16f * bubbleVis;
+            int saveCnt = canvas.save();
+            canvas.scale(scale, scale, pillRect.centerX(), pillRect.centerY());
+
+            boolean useAccentFill = expanding && pullExpandFrac > 0.45f;
+            int fillCol;
+            int strokeCol;
+            int textCol;
+            if (useAccentFill) {
+                fillCol = theme.accent;
+                strokeCol = 0x77FFFFFF;
+                textCol = AuroraTheme.isColorBright(theme.accent) ? 0xFF0F172A : 0xFFFFFFFF;
+            } else if (theme.isLight) {
+                fillCol = 0xF5FFFFFF;
+                strokeCol = (theme.accent & 0x00FFFFFF) | 0x45000000;
+                textCol = theme.accent;
+            } else {
+                fillCol = 0xEB1B2436;
+                strokeCol = 0x55FFFFFF;
+                textCol = 0xFFF8FAFC;
+            }
+
+            crestCirclePaint.setColor(fillCol);
+            crestCirclePaint.setAlpha(Math.round(((fillCol >>> 24) & 0xFF) * bubbleVis));
+            crestCirclePaint.setShadowLayer(8f * dp, 0f, 3f * dp, theme.isLight ? 0x2E000000 : 0x5C000000);
+            canvas.drawRoundRect(pillRect, halfH, halfH, crestCirclePaint);
+            crestCirclePaint.clearShadowLayer();
+            crestCirclePaint.setAlpha(255);
+
+            crestStrokePaint.setStrokeWidth(Math.max(1.2f, 1.1f * dp));
+            crestStrokePaint.setColor(strokeCol);
+            crestStrokePaint.setAlpha(Math.round(((strokeCol >>> 24) & 0xFF) * bubbleVis));
+            canvas.drawRoundRect(pillRect, halfH, halfH, crestStrokePaint);
+            crestStrokePaint.setAlpha(255);
+
+            crestTextPaint.setTypeface(boldTypeface);
+            crestTextPaint.setColor(textCol);
+            if (expanding && pullExpandFrac > 0.35f) {
+                float lblAlpha = Math.min(1f, (pullExpandFrac - 0.35f) / 0.45f) * bubbleVis;
+                crestTextPaint.setTextSize(14.5f * dp);
+                crestTextPaint.setAlpha(Math.round(255f * lblAlpha));
+                float by = pillRect.centerY() - (crestTextPaint.descent() + crestTextPaint.ascent()) * 0.5f;
+                canvas.drawText(launchLabel, pillRect.centerX(), by, crestTextPaint);
+            } else {
+                crestTextPaint.setTextSize(23.5f * dp);
+                crestTextPaint.setAlpha(Math.round(255f * bubbleVis));
+                float by = pillRect.centerY() - (crestTextPaint.descent() + crestTextPaint.ascent()) * 0.5f;
+                canvas.drawText(activeSym, pillRect.centerX(), by, crestTextPaint);
+            }
+            crestTextPaint.setAlpha(255);
+            canvas.restoreToCount(saveCnt);
         }
     }
 

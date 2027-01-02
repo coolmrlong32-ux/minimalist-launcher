@@ -46,6 +46,7 @@ final class HeroStatusBarView extends LinearLayout {
     private final Typeface typeface;
     private float textScale;
 
+    private final LinearLayout weatherSeg;
     private final WeatherGlyphView weatherIcon;
     private final TextView weatherLabel;
     private final View gap1;
@@ -67,6 +68,7 @@ final class HeroStatusBarView extends LinearLayout {
 
     private boolean fullMode = false;
     private boolean smartBatteryOnly = true;
+    private boolean hideWeatherSegment = false;
     private int lastBatteryPct = 80;
     private boolean lastCharging = false;
     private float lastBatteryTempC = 32.0f;
@@ -92,7 +94,7 @@ final class HeroStatusBarView extends LinearLayout {
         }
 
         // 1. 天气交互段
-        LinearLayout weatherSeg = makeSegment(cb != null ? cb::onWeatherClick : null, cb != null ? cb::onLongPress : null);
+        weatherSeg = makeSegment(cb != null ? cb::onWeatherClick : null, cb != null ? cb::onLongPress : null);
         weatherIcon = new WeatherGlyphView(ctx, theme);
         LayoutParams wiLp = new LayoutParams(dp(15), dp(15));
         wiLp.rightMargin = dp(5);
@@ -156,6 +158,13 @@ final class HeroStatusBarView extends LinearLayout {
         renderMetricsText();
     }
 
+    void setWeatherSegmentHidden(boolean hidden) {
+        if (this.hideWeatherSegment != hidden) {
+            this.hideWeatherSegment = hidden;
+            applyExtraVisibility();
+        }
+    }
+
     void setCentered(boolean centered) {
         setGravity(centered ? Gravity.CENTER : (Gravity.CENTER_VERTICAL | Gravity.START));
     }
@@ -168,14 +177,17 @@ final class HeroStatusBarView extends LinearLayout {
     }
 
     private void applyExtraVisibility() {
+        boolean showWeather = !hideWeatherSegment;
         boolean showBattery = fullMode || !smartBatteryOnly || lastCharging || lastBatteryPct <= 20;
-        int batVis = showBattery ? View.VISIBLE : View.GONE;
-        gap1.setVisibility(batVis);
-        batterySeg.setVisibility(batVis);
+        boolean showExtra = fullMode;
 
-        int extraVis = fullMode ? View.VISIBLE : View.GONE;
-        gap2.setVisibility(extraVis);
-        ((View) extraLabel.getParent()).setVisibility(extraVis);
+        weatherSeg.setVisibility(showWeather ? View.VISIBLE : View.GONE);
+        gap1.setVisibility((showWeather && showBattery) ? View.VISIBLE : View.GONE);
+        batterySeg.setVisibility(showBattery ? View.VISIBLE : View.GONE);
+
+        gap2.setVisibility((showBattery && showExtra) ? View.VISIBLE : View.GONE);
+        ((View) extraLabel.getParent()).setVisibility(showExtra ? View.VISIBLE : View.GONE);
+        setVisibility((showWeather || showBattery || showExtra) ? View.VISIBLE : View.GONE);
     }
 
     private int dp(float v) {
@@ -229,6 +241,31 @@ final class HeroStatusBarView extends LinearLayout {
         return tv;
     }
 
+    static int parseWeatherCondition(String rawSummary, boolean isDay) {
+        int cond = isDay ? WeatherGlyphView.COND_SUN : WeatherGlyphView.COND_MOON;
+        if (rawSummary == null || rawSummary.trim().isEmpty()) return cond;
+        String raw = rawSummary.trim();
+        if (raw.contains("雷")) cond = WeatherGlyphView.COND_STORM;
+        else if (raw.contains("雪")) cond = WeatherGlyphView.COND_SNOW;
+        else if (raw.contains("雨")) cond = WeatherGlyphView.COND_RAIN;
+        else if (raw.contains("阴") || raw.contains("雾") || raw.contains("霾")) cond = WeatherGlyphView.COND_CLOUD;
+        else if (raw.contains("多云")) cond = WeatherGlyphView.COND_PARTLY;
+        else if (raw.contains("晴")) cond = isDay ? WeatherGlyphView.COND_SUN : WeatherGlyphView.COND_MOON;
+        return cond;
+    }
+
+    /** 从天气摘要中提取图 5 风格的极简温度串（如 "-5°"；若缺失温度则返回简短文案）。 */
+    static String extractCompactTemp(String rawSummary) {
+        if (rawSummary == null || rawSummary.trim().isEmpty()) return "";
+        String cleaned = rawSummary.replaceAll("[\\p{So}\\p{Cs}\\uFE0F]", "").trim();
+        cleaned = cleaned.replace("°C", "°").replace("℃", "°").replace(" · ", " ").replaceAll("\\s+", " ");
+        if (cleaned.isEmpty()) return "";
+        int spIdx = cleaned.indexOf(' ');
+        String first = (spIdx > 0) ? cleaned.substring(0, spIdx) : cleaned;
+        if (first.matches("^[+-]?\\d+$")) return first + "°";
+        return first;
+    }
+
     void updateWeather(String rawSummary) {
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
         boolean isDay = (hour >= 6 && hour < 18);
@@ -244,14 +281,7 @@ final class HeroStatusBarView extends LinearLayout {
         }
 
         String raw = rawSummary.trim();
-        int cond = isDay ? WeatherGlyphView.COND_SUN : WeatherGlyphView.COND_MOON;
-        if (raw.contains("雷")) cond = WeatherGlyphView.COND_STORM;
-        else if (raw.contains("雪")) cond = WeatherGlyphView.COND_SNOW;
-        else if (raw.contains("雨")) cond = WeatherGlyphView.COND_RAIN;
-        else if (raw.contains("阴") || raw.contains("雾") || raw.contains("霾")) cond = WeatherGlyphView.COND_CLOUD;
-        else if (raw.contains("多云")) cond = WeatherGlyphView.COND_PARTLY;
-        else if (raw.contains("晴")) cond = isDay ? WeatherGlyphView.COND_SUN : WeatherGlyphView.COND_MOON;
-        weatherIcon.setCondition(cond);
+        weatherIcon.setCondition(parseWeatherCondition(raw, isDay));
 
         String cleaned = raw.replaceAll("[\\p{So}\\p{Cs}\\uFE0F]", "").trim();
         cleaned = cleaned.replace("°C", "°").replace("℃", "°").replace(" · ", " ").replaceAll("\\s+", " ");
@@ -299,7 +329,7 @@ final class HeroStatusBarView extends LinearLayout {
     }
 
     // ---------- 矢量自绘：天气图标 ----------
-    private static final class WeatherGlyphView extends View {
+    static final class WeatherGlyphView extends View {
         static final int COND_SUN = 0;
         static final int COND_MOON = 1;
         static final int COND_PARTLY = 2;
@@ -314,6 +344,7 @@ final class HeroStatusBarView extends LinearLayout {
         private final Path path = new Path();
         private final RectF rect = new RectF();
         private int condition = COND_SUN;
+        private int monochromeTint = 0;
 
         WeatherGlyphView(Context ctx, AuroraTheme theme) {
             super(ctx);
@@ -321,6 +352,13 @@ final class HeroStatusBarView extends LinearLayout {
             this.theme = theme;
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        void setMonochromeTint(int color) {
+            if (this.monochromeTint != color) {
+                this.monochromeTint = color;
+                invalidate();
+            }
         }
 
         void setCondition(int c) {
@@ -334,10 +372,11 @@ final class HeroStatusBarView extends LinearLayout {
         protected void onDraw(Canvas canvas) {
             float w = getWidth(), h = getHeight();
             float cx = w * 0.5f, cy = h * 0.5f;
-            int sunColor = theme.isLight ? 0xFFD97706 : 0xFFFBBF24;
-            int moonColor = theme.isLight ? 0xFF3B82F6 : 0xFF93C5FD;
-            int cloudColor = theme.isLight ? 0xFF64748B : 0xFFCBD5E1;
-            int rainColor = theme.isLight ? 0xFF0284C7 : 0xFF38BDF8;
+            boolean mono = (monochromeTint != 0);
+            int sunColor = mono ? monochromeTint : (theme.isLight ? 0xFFD97706 : 0xFFFBBF24);
+            int moonColor = mono ? monochromeTint : (theme.isLight ? 0xFF3B82F6 : 0xFF93C5FD);
+            int cloudColor = mono ? monochromeTint : (theme.isLight ? 0xFF64748B : 0xFFCBD5E1);
+            int rainColor = mono ? monochromeTint : (theme.isLight ? 0xFF0284C7 : 0xFF38BDF8);
 
             if (condition == COND_SUN) {
                 paint.setStyle(Paint.Style.FILL);
